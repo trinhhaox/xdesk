@@ -69,10 +69,11 @@ extension HostSession {
         pipeline = next
         try await next.start()
         let counter = frameCounter
-        framePumpTask = Task { [weak self] in
-            await Self.pumpFrames(next.encoder, counter: counter, to: channel) { error in
-                Task { await self?.pipelineStopped(error, generation: generation) }
-            }
+        let onPumpFailure: @Sendable (Error) -> Void = { [weak self] error in
+            Task { await self?.pipelineStopped(error, generation: generation) }
+        }
+        framePumpTask = Task {
+            await Self.pumpFrames(next.encoder, counter: counter, to: channel, onFailure: onPumpFailure)
         }
         videoShape = VideoShape(mode: acquired.mode, width: width, height: height)
         if viewerReady && !paused { next.beginStreaming() }
