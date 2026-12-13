@@ -16,6 +16,7 @@ apple/**/*.xcodeproj
 .build/
 .swiftpm/
 android/**/build/
+android/**/bin/
 android/.kotlin/
 *.jks
 *.p12

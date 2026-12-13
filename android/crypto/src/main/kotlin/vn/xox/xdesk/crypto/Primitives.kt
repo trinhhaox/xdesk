@@ -89,12 +89,17 @@ internal object Primitives {
         }
     }
 
-    /** Tên chuẩn JDK; Android (API 28+) đăng ký là "ChaCha20/Poly1305/NoPadding". */
-    private fun newAead(): Cipher = try {
-        Cipher.getInstance("ChaCha20-Poly1305")
-    } catch (e: NoSuchAlgorithmException) {
-        Cipher.getInstance("ChaCha20/Poly1305/NoPadding")
+    /** Tên chuẩn JDK; Android (API 28+) đăng ký là "ChaCha20/Poly1305/NoPadding". Resolve 1 lần để tránh ném exception mỗi gói UDP. */
+    private val aeadSpec: Pair<String, java.security.Provider> by lazy {
+        val cipher = try {
+            Cipher.getInstance("ChaCha20-Poly1305")
+        } catch (e: NoSuchAlgorithmException) {
+            Cipher.getInstance("ChaCha20/Poly1305/NoPadding")
+        }
+        cipher.algorithm to cipher.provider
     }
+
+    private fun newAead(): Cipher = Cipher.getInstance(aeadSpec.first, aeadSpec.second)
 
     /** Một dòng chẩn đoán cho log khởi động: đường X25519 đang dùng và cipher AEAD đã resolve (không chứa khoá). */
     fun describePaths(): String {

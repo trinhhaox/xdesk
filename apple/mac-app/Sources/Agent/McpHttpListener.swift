@@ -35,12 +35,14 @@ final class McpHttpListener: @unchecked Sendable {
         do { nwListener = try NWListener(using: parameters) } catch { throw McpListenerError.failed("\(error)") }
         nwListener.newConnectionHandler = { [weak self] connection in self?.accept(connection, server: server) }
         try await awaitReady(nwListener)
-        listener = nwListener
+        queue.sync { listener = nwListener }
     }
 
     func stop() {
-        listener?.cancel()
-        listener = nil
+        queue.sync {
+            listener?.cancel()
+            listener = nil
+        }
     }
 
     private func awaitReady(_ nwListener: NWListener) async throws {
@@ -65,24 +67,32 @@ final class McpHttpListener: @unchecked Sendable {
 
     private func accept(_ connection: NWConnection, server: McpServer) {
         guard let slot = slots.acquire() else { connection.cancel(); return }
+        let progress = RequestProgress()
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .cancelled, .failed: self?.slots.release(slot)
+            case .cancelled, .failed:
+                progress.cancelTimers()
+                self?.slots.release(slot)
             default: break
             }
         }
         connection.start(queue: queue)
-        let progress = RequestProgress()
-        queue.asyncAfter(deadline: .now() + self.requestTimeout) {
-            if !progress.received { connection.cancel() }
+        let reqTimer = DispatchWorkItem { [weak connection] in
+            if !progress.received { connection?.cancel() }
         }
+        progress.requestTimer = reqTimer
+        queue.asyncAfter(deadline: .now() + self.requestTimeout, execute: reqTimer)
         receive(on: connection, buffer: Data(), server: server, progress: progress)
     }
 
     /// Đã nhận đủ yêu cầu thì chuyển sang hạn trả lời dài hơn.
     private func requestReceived(on connection: NWConnection, progress: RequestProgress) {
         progress.received = true
-        queue.asyncAfter(deadline: .now() + self.responseTimeout) { connection.cancel() }
+        progress.requestTimer?.cancel()
+        progress.requestTimer = nil
+        let respTimer = DispatchWorkItem { [weak connection] in connection?.cancel() }
+        progress.responseTimer = respTimer
+        queue.asyncAfter(deadline: .now() + self.responseTimeout, execute: respTimer)
     }
 
     private func receive(on connection: NWConnection, buffer: Data, server: McpServer, progress: RequestProgress) {
@@ -115,4 +125,13 @@ final class McpHttpListener: @unchecked Sendable {
 /// Một kết nối đã nhận đủ yêu cầu chưa; chỉ đụng trong `queue` của listener.
 private final class RequestProgress: @unchecked Sendable {
     var received = false
+    var requestTimer: DispatchWorkItem?
+    var responseTimer: DispatchWorkItem?
+
+    func cancelTimers() {
+        requestTimer?.cancel()
+        requestTimer = nil
+        responseTimer?.cancel()
+        responseTimer = nil
+    }
 }

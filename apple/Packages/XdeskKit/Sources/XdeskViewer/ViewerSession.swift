@@ -107,9 +107,9 @@ public final class ViewerSession {
     @ObservationIgnored var connection: ControlConnection?
     @ObservationIgnored var channel: UdpMediaChannel?
     @ObservationIgnored var tasks: [Task<Void, Never>] = []
-    @ObservationIgnored var factory = SampleBufferFactory(codec: .h264)
+    @ObservationIgnored let factoryLock = OSAllocatedUnfairLock(initialState: SampleBufferFactory(codec: .h264))
     @ObservationIgnored var clock = ClockSync()
-    @ObservationIgnored var stats = ViewerStats()
+    @ObservationIgnored let statsLock = OSAllocatedUnfairLock(initialState: ViewerStats())
     @ObservationIgnored var lastKeyframeRequestMs = 0
     @ObservationIgnored var streamId: UInt16 = 0
     @ObservationIgnored var inputSequencer = InputSequencer()
@@ -209,17 +209,33 @@ public final class ViewerSession {
         await startClipboard(on: conn, negotiated: result.caps)
         await registerUnlockKey(on: conn, negotiated: result.caps)
         startAudio(negotiated: result.caps)
-        factory = SampleBufferFactory(codec: config.codec)
+        factoryLock.withLock { $0 = SampleBufferFactory(codec: config.codec) }
         streamId = result.ready.streamId
         let channel = try await openMediaChannel(conn, result: result, target: target)
         self.channel = channel
         let (packets, outbox) = AsyncStream.makeStream(of: MediaPacket.self)
         inputOutbox = outbox
+        let events = channel.events
+        let renderer = self.renderer
+        let factoryLock = self.factoryLock
+        let statsLock = self.statsLock
+        let audioPlayer = self.audioPlayer
+        let log = self.log
         tasks = [
             Task { [weak self] in await self?.pumpInput(packets, to: channel) },
             Task { [weak self] in await self?.inputMaintenanceLoop() },
             Task { [weak self] in await self?.readControl(conn) },
-            Task { [weak self] in await self?.consume(channel.events) },
+            Task.detached(priority: .userInitiated) { [weak self] in
+                await Self.consumeMedia(
+                    events: events,
+                    renderer: renderer,
+                    factoryLock: factoryLock,
+                    statsLock: statsLock,
+                    audioPlayer: audioPlayer,
+                    log: log,
+                    session: self
+                )
+            },
             Task { [weak self] in await self?.pingLoop(conn) },
             Task { [weak self] in await self?.reportLoop() },
         ]
@@ -289,7 +305,7 @@ public final class ViewerSession {
         connection = nil
         renderer.flush()
         clock = ClockSync()
-        stats = ViewerStats()
+        statsLock.withLock { $0 = ViewerStats() }
         fps = 0
         recvKbps = 0
         rttMs = nil
@@ -332,7 +348,7 @@ public final class ViewerSession {
                 }
             }
             guard ok, state == .streaming else { return false }
-            factory = SampleBufferFactory(codec: config.codec)
+            factoryLock.withLock { $0 = SampleBufferFactory(codec: config.codec) }
             renderer.flush()
             return true
         } catch {

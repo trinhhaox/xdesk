@@ -20,7 +20,9 @@ import vn.xox.xdesk.transport.ViewerTrust
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val identityStore: IdentityStore = KeystoreIdentityStore(File(context.filesDir, "identity.v1"))
-    val knownHosts: KnownHostStore = FileKnownHostStore(File(context.filesDir, "known-hosts.txt"))
+    private val knownHostsFile = File(context.filesDir, "known-hosts.txt")
+    var knownHosts: KnownHostStore = FileKnownHostStore(knownHostsFile)
+        private set
 
     val updates = UpdateController(context)
     val display = DisplaySettingsStore(context)
@@ -37,11 +39,25 @@ class AppContainer(context: Context) {
 
     private fun loadIdentity() {
         try {
-            identity = identityStore.loadOrCreate()
+            val loaded = identityStore.loadOrCreate()
+            identity = loaded
             identityError = null
+            knownHosts = FileKnownHostStore(knownHostsFile, deriveKnownHostsMacKey(loaded))
         } catch (e: IdentityUnavailableException) {
             identity = null
             identityError = e.message
+        }
+    }
+
+    private fun deriveKnownHostsMacKey(id: DeviceIdentity): ByteArray {
+        val priv = id.privateKey()
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.update("xdesk-known-hosts-mac:".toByteArray(Charsets.UTF_8))
+            md.update(priv)
+            md.digest()
+        } finally {
+            priv.fill(0)
         }
     }
 

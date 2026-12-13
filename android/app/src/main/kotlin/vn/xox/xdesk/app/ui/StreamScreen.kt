@@ -54,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -190,7 +189,7 @@ fun StreamScreen(controller: ViewerController, window: Window) {
         if (!controller.awaitingFrame && controller.sasPrompt == null && !windowAdjust.active) {
             FloatingControl(
                 store = floatingStore,
-                status = controller.stats,
+                statusProvider = { controller.stats },
                 activeWorkMode = controller.activeWorkMode,
                 onSelectWorkMode = controller::switchWorkMode,
                 actions = actions,

@@ -9,6 +9,8 @@ extension ControlConnection {
         guard payload.count == Int(header.size), payload.count <= ClipLimits.maxBytes else { throw WireError.invalidField("clip.data.size") }
         var out = try wireBytes(for: ControlFrame(
             kind: .control, payload: try ControlMessageCodec.encode(ControlEnvelope(id: takeNextId(), message: .clipData(header)))))
+        let chunkCount = (payload.count + ControlFrame.maxBulkPayload - 1) / ControlFrame.maxBulkPayload
+        out.reserveCapacity(out.count + payload.count + chunkCount * 64)
         var offset = 0
         while offset < payload.count {
             let end = min(offset + ControlFrame.maxBulkPayload, payload.count)

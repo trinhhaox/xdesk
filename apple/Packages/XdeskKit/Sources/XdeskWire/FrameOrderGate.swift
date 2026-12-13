@@ -5,10 +5,16 @@
 /// sau đó bị loại tới khi có keyframe mới. Thời gian do người gọi truyền (`nowMs`); chi phí theo số frame đang giữ
 /// chứ không theo khoảng cách `frameNo`.
 public struct FrameOrderGate: Sendable {
-    /// Thời gian giữ frame đã đủ để chờ frame đứng trước (≈ 1 RTT; NACK lần đầu sau 20 ms).
+    /// Thời gian giữ frame mặc định để chờ frame đứng trước (≈ 1 RTT; NACK lần đầu sau 20 ms).
     public static let holdBoundMs = 50
+    /// Trần thời gian giữ khi mạng RTT cao (Tailscale/4G) để NACK kịp về trước khi bỏ frame.
+    public static let maxHoldBoundMs = 120
     /// Số frame đang giữ tối đa; vượt → coi như hết hạn ngay.
     public static let maxHeld = 32
+
+    public static func recommendedHoldBoundMs(rttMs: Int) -> Int {
+        min(maxHoldBoundMs, max(holdBoundMs, rttMs + 25))
+    }
 
     public struct Output: Sendable, Equatable {
         /// Frame nhả cho decoder, theo thứ tự.
@@ -54,9 +60,9 @@ public struct FrameOrderGate: Sendable {
     }
 
     /// Gọi định kỳ: hết hạn chờ → bỏ frame thiếu. `pendingKeyframes` = frame đang ghép dở đã biết là keyframe.
-    public mutating func poll(nowMs: Int, pendingKeyframes: Set<UInt32>) -> Output {
+    public mutating func poll(nowMs: Int, pendingKeyframes: Set<UInt32>, holdBoundMs: Int = Self.holdBoundMs) -> Output {
         var out = Output()
-        while let oldest = held.values.map(\.arrivedMs).min(), nowMs - oldest >= Self.holdBoundMs {
+        while let oldest = held.values.map(\.arrivedMs).min(), nowMs - oldest >= holdBoundMs {
             giveUp(&out, pendingKeyframes: pendingKeyframes)
         }
         return out

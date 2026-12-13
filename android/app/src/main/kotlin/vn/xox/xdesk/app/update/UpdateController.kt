@@ -147,21 +147,25 @@ class UpdateController(private val context: Context, private val manifestUrl: St
         }
     }
 
-    /** Chạy trên main: kiểm tra lại phiên stream (tải có thể mất lâu), rồi giao APK cho PackageInstaller và xoá tệp tạm. */
+    /** Kiểm tra phiên stream trên main rồi chạy `installer.install(apk)` (có fsync) trên luồng nền để không chặn UI. */
     private fun commit(manifest: UpdateManifest, apk: File) {
         if (isSessionActive()) { apk.delete(); state = UpdateState.Deferred(manifest); return }
         state = UpdateState.Installing(manifest)
-        try {
-            installer.install(apk) { result ->
-                state = when (result) {
-                    InstallResult.Cancelled -> UpdateState.Available(manifest)
-                    is InstallResult.Failed -> UpdateState.Failed(result.message)
+        background.execute {
+            try {
+                installer.install(apk) { result ->
+                    main.post {
+                        state = when (result) {
+                            InstallResult.Cancelled -> UpdateState.Available(manifest)
+                            is InstallResult.Failed -> UpdateState.Failed(result.message)
+                        }
+                    }
                 }
+            } catch (e: IOException) {
+                main.post { state = UpdateState.Failed("Không bắt đầu được cài đặt") }
+            } finally {
+                apk.delete()
             }
-        } catch (e: IOException) {
-            state = UpdateState.Failed("Không bắt đầu được cài đặt")
-        } finally {
-            apk.delete()
         }
     }
 

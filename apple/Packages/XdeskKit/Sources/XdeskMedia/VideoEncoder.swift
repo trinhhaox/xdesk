@@ -25,9 +25,11 @@ public final class VideoEncoder: @unchecked Sendable {
     private var keyframeRequested = false
     private var finished = false
 
-    public init(settings: EncoderSettings) throws {
+    public init(settings: EncoderSettings, maxBufferedFrames: Int? = nil) throws {
         try settings.validate()
-        (frames, continuation) = AsyncThrowingStream.makeStream(of: EncodedFrame.self, throwing: (any Error).self)
+        let policy: AsyncThrowingStream<EncodedFrame, any Error>.Continuation.BufferingPolicy =
+            maxBufferedFrames.map { .bufferingNewest($0) } ?? .unbounded
+        (frames, continuation) = AsyncThrowingStream.makeStream(of: EncodedFrame.self, throwing: (any Error).self, bufferingPolicy: policy)
         codec = settings.codec
         let (created, lowLatency) = try Self.createSession(settings)
         session = created
@@ -91,9 +93,12 @@ public final class VideoEncoder: @unchecked Sendable {
         guard status == noErr else { throw MediaError.propertyRejected(name: key as String, status: status) }
     }
 
-    /// Đổi bitrate trung bình lúc chạy (ABR).
+    /// Đổi bitrate trung bình lúc chạy (ABR) và đặt trần đỉnh (DataRateLimits 1.5×/1s) để tránh keyframe burst gây mất gói UDP.
     public func setBitrate(kbps: Int) throws {
         try set(kVTCompressionPropertyKey_AverageBitRate, (kbps * 1000) as CFNumber)
+        let peakBytesPerSec = max(125_000, kbps * 1000 / 8 * 3 / 2)
+        let limits: [CFNumber] = [peakBytesPerSec as CFNumber, 1.0 as CFNumber]
+        _ = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
     }
 
     /// Khung kế tiếp sẽ là keyframe (`keyframe.request`).

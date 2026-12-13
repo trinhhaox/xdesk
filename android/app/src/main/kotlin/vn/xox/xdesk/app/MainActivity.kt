@@ -40,10 +40,16 @@ import vn.xox.xdesk.app.ui.theme.XdeskTheme
 
 class MainActivity : FragmentActivity() {
     private val controller: ViewerController by viewModels {
+        val activityRef = java.lang.ref.WeakReference(this)
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // Factory.create buộc trả T; chỉ tạo ViewerController.
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                ViewerController((application as XdeskApplication).container, Build.MODEL, ::screenSize, ::maxRefreshRateHz) as T
+                ViewerController(
+                    (application as XdeskApplication).container,
+                    Build.MODEL,
+                    { activityRef.get()?.screenSize() ?: Triple(1080, 1920, 2f) },
+                    { activityRef.get()?.maxRefreshRateHz() ?: 60 },
+                ) as T
         }
     }
     private lateinit var browser: NsdBrowser
@@ -99,7 +105,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        browser.start()
+        if (controller.screen != Screen.STREAM) browser.start()
     }
 
     override fun onStop() {
@@ -117,8 +123,13 @@ class MainActivity : FragmentActivity() {
             if (controller.screen == Screen.STREAM) controller.disconnect() else controller.screen = Screen.HOSTS
         }
         LaunchedEffect(controller.screen) {
-            if (controller.screen == Screen.STREAM) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (controller.screen == Screen.STREAM) {
+                browser.stop() // Tắt MulticastLock khi đang stream để giảm jitter Wi-Fi & hao pin
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                browser.start()
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
         when (controller.screen) {
             Screen.HOSTS -> HostListScreen(controller) { browser.stop(); browser.start() }

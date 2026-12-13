@@ -18,7 +18,7 @@ struct NoiseVectorTests {
     private func run(_ v: JSONDict, pattern: NoisePattern) throws {
         #expect(try v.str("protocol_name") == pattern.protocolName)
         let prologue = try v.hex("init_prologue")
-        let psk = try (v["init_psks"] as? [String])?.first.flatMap(Hex.decode)
+        let psk = (v["init_psks"] as? [String])?.first.flatMap(Hex.decode)
         var initiator = try NoiseHandshakeState(
             pattern: pattern, role: .initiator, staticKey: privateKey(v.hex("init_static")),
             remoteStaticKey: v.optionalHex("init_remote_static"), psk: psk, prologue: prologue,

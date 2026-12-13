@@ -65,6 +65,14 @@ struct RemoteUnlockKeychain: Sendable {
         (try? withPasswordBytes { !$0.isEmpty }) ?? false
     }
 
+    private static var keychainModes: [Bool] {
+        #if DEBUG
+        return [true, false]
+        #else
+        return [true]
+        #endif
+    }
+
     func save(password: String) throws {
         var bytes = Array(password.utf8)
         defer { wipe(&bytes) }
@@ -75,7 +83,7 @@ struct RemoteUnlockKeychain: Sendable {
         let data = Data(bytes)
         try delete()
         var lastStatus: OSStatus = errSecMissingEntitlement
-        for useDataProtection in [true, false] {
+        for useDataProtection in Self.keychainModes {
             var attrs: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
@@ -112,7 +120,7 @@ struct RemoteUnlockKeychain: Sendable {
     }
 
     func withPasswordBytes<T>(_ body: ([UInt8]) throws -> T) throws -> T? {
-        for useDataProtection in [true, false] {
+        for useDataProtection in Self.keychainModes {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
@@ -137,7 +145,14 @@ struct RemoteUnlockKeychain: Sendable {
     }
 
     private func wipe(_ buffer: inout [UInt8]) {
-        for i in buffer.indices { buffer[i] = 0 }
+        if !buffer.isEmpty {
+            let count = buffer.count
+            buffer.withUnsafeMutableBytes { raw in
+                if let base = raw.baseAddress {
+                    _ = memset_s(base, count, 0, count)
+                }
+            }
+        }
         buffer.removeAll(keepingCapacity: false)
     }
 }

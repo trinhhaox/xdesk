@@ -75,8 +75,21 @@ extension UdpMediaChannel {
 
     private func resend(for nack: MediaPacket) async {
         guard let entries = try? NackPayload.decode(nack.payload) else { malformedPacketCount += 1; return }
+        let now = monotonicMs()
+        if lastResendMs.count > 512 {
+            lastResendMs = lastResendMs.filter { now - $0.value < 500 }
+        }
+        var budget = 32
         for entry in entries {
-            for packet in history.packets(for: entry) { try? await transmit(packet) }
+            guard budget > 0 else { break }
+            for packet in history.packets(for: entry) {
+                guard budget > 0 else { break }
+                let key = (UInt64(packet.header.frameNo) << 16) | UInt64(packet.header.fragIdx)
+                if let prev = lastResendMs[key], now - prev < 15 { continue }
+                lastResendMs[key] = now
+                budget -= 1
+                try? await transmit(packet)
+            }
         }
     }
 

@@ -55,6 +55,7 @@ class ViewerSession(
     )
     private val lock = Any()
     private var io: ScheduledExecutorService? = null
+    private var fileIo: java.util.concurrent.ExecutorService? = null
     private var connection: ControlConnection? = null
     private var channel: UdpMediaChannel? = null
     private var inputPump: InputPump? = null
@@ -260,7 +261,9 @@ class ViewerSession(
     fun sendFile(name: String, totalBytes: Long, openStream: () -> InputStream?, onFinished: (Boolean, String?) -> Unit = { _, _ -> }) {
         val conn = connection ?: return onFinished(false, "Chưa kết nối tới Mac")
         if (!supportsFileTransfer) return onFinished(false, FileTransferDenial.MESSAGE)
-        runIo {
+        val executor = fileIo ?: return onFinished(false, "Chưa kết nối tới Mac")
+        if (executor.isShutdown) return onFinished(false, "Phiên đã đóng")
+        executor.execute {
             val id = UUID.randomUUID().toString()
             activeSendingFileId = id
             try {
@@ -333,6 +336,7 @@ class ViewerSession(
         streamId = result.ready.streamId
         val executor = Executors.newSingleThreadScheduledExecutor { Thread(it, "xdesk-io") }
         io = executor
+        fileIo = Executors.newSingleThreadExecutor { Thread(it, "xdesk-file-io").apply { isDaemon = true } }
         inputPump = InputPump(streamId, { channel?.sendPacket(it) }, { })
         channel = if (useMediaOverTcp) {
             UdpMediaChannel.overTcp(streamId, MediaListener(), { conn.sendMediaOverTcp(it) }, nowMs)
@@ -465,6 +469,8 @@ class ViewerSession(
         approvals.clear()
         agentHelps.clear()
         stopAudio()
+        fileIo?.shutdownNow()
+        fileIo = null
         io?.shutdownNow()
         io = null
         channel?.close()

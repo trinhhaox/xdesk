@@ -318,7 +318,7 @@ class ViewerController(
 
     fun attachSurface(newSurface: Surface) { surface = newSurface; startDecoderIfReady() }
 
-    fun detachSurface() { surface = null; decoder.stop() }
+    fun detachSurface() { surface = null; decoder.stopSync() }
 
     /** Lỗi decoder chỉ đáng báo khi phiên còn sống; sau khi người dùng ngắt hoặc đang mở lại phiên thì bỏ qua. */
     private fun onDecoderError(message: String) { if (session != null && streaming) failure = ConnectionFailure(message, false) }
@@ -327,12 +327,18 @@ class ViewerController(
         val target = surface ?: return
         val config = currentConfig ?: return
         if (!streaming) return
+        val gen = generation
+        val nativeMirror = isNativeMirror
         decoder.recorder = container.streamRecorder()
         // Giống màn hình Mac: cỡ thật do host quyết (tới 2560 cạnh dài) nên báo trần để decoder khỏi cấu hình lại.
-        val maxSize = if (isNativeMirror) mapOf(MediaFormat.KEY_MAX_WIDTH to NATIVE_MAX_EDGE, MediaFormat.KEY_MAX_HEIGHT to NATIVE_MAX_EDGE) else emptyMap()
+        val maxSize = if (nativeMirror) mapOf(MediaFormat.KEY_MAX_WIDTH to NATIVE_MAX_EDGE, MediaFormat.KEY_MAX_HEIGHT to NATIVE_MAX_EDGE) else emptyMap()
         val mime = if (config.codec == VideoCodec.HEVC) AndroidCodecList.MIME_HEVC else AndroidCodecList.MIME_AVC
-        if (decoder.start(target, config.w.toInt(), config.h.toInt(), maxSize, mime = mime)) {
-            session?.requestKeyframe()
+        background.execute {
+            if (decoder.start(target, config.w.toInt(), config.h.toInt(), maxSize, mime = mime)) {
+                post {
+                    if (gen == generation && streaming) session?.requestKeyframe()
+                }
+            }
         }
     }
 
@@ -370,7 +376,10 @@ class ViewerController(
         session = null
         input = null
         decoder.stop()
-        background.execute { ending.disconnect() }
+        background.execute {
+            ending.disconnect()
+            clearCachedClipboardFile()
+        }
         connecting = false; streaming = false; agentApproval = null; agentHelp = null
         screen = Screen.HOSTS
         knownHosts = container.knownHosts.all()
@@ -426,14 +435,20 @@ class ViewerController(
     fun showToast(message: String) = showClipboardNotice(message)
 
     private fun handleIncomingFile(completion: FileTransferCompletion) {
-        try {
-            val savedName = saveFileToDownloads(completion.file, completion.fileName)
-            completion.file.delete()
-            post { showToast("Đã lưu $savedName vào Downloads/Xdesk") }
-        } catch (e: Exception) {
-            completion.file.delete()
-            post { showToast("Lưu tệp ${completion.fileName} thất bại: ${e.message}") }
+        background.execute {
+            try {
+                val savedName = saveFileToDownloads(completion.file, completion.fileName)
+                completion.file.delete()
+                post { showToast("Đã lưu $savedName vào Downloads/Xdesk") }
+            } catch (e: Exception) {
+                completion.file.delete()
+                post { showToast("Lưu tệp ${completion.fileName} thất bại: ${e.message}") }
+            }
         }
+    }
+
+    private fun clearCachedClipboardFile() {
+        runCatching { File(File(container.appContext.cacheDir, "clipboard"), "xdesk-clip.png").delete() }
     }
 
     private fun saveFileToDownloads(source: File, preferredName: String): String {
@@ -518,9 +533,14 @@ class ViewerController(
     override fun onCleared() {
         cancelPendingReconnect()
         endSession()
-        session?.disconnect()
+        val ending = session
+        session = null
         decoder.release()
-        background.shutdownNow()
+        background.execute {
+            ending?.disconnect()
+            clearCachedClipboardFile()
+        }
+        background.shutdown()
     }
 
     private companion object {

@@ -41,6 +41,8 @@ public final class AudioPlayer: @unchecked Sendable {
     private static let onsetPeak = 3_000
     private static let onsetQuietPackets = 10
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let lifecycleLock = NSLock()
+    private let decoderLock = NSLock()
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var decoder: AacEldDecoder?
@@ -65,34 +67,38 @@ public final class AudioPlayer: @unchecked Sendable {
     }
 
     public func start() throws {
-        guard !running else { return }
-        try AudioSessionConfigurator.activate()
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(AudioPayload.sampleRate), channels: 2) else {
-            throw AudioCodecError.unavailable
+        try lifecycleLock.withLock {
+            guard !running else { return }
+            try AudioSessionConfigurator.activate()
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(AudioPayload.sampleRate), channels: 2) else {
+                throw AudioCodecError.unavailable
+            }
+            let state = self.state
+            let node = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList in
+                Self.render(state: state, frameCount: Int(frameCount), into: audioBufferList)
+                return noErr
+            }
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            sourceNode = node
+            try engine.start()
+            running = true
+            let latency = Int((engine.outputNode.presentationLatency + AudioSessionConfigurator.outputLatency) * 1000)
+            self.state.withLock { $0.stats.outputLatencyMs = latency }
         }
-        let state = self.state
-        let node = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList in
-            Self.render(state: state, frameCount: Int(frameCount), into: audioBufferList)
-            return noErr
-        }
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
-        sourceNode = node
-        try engine.start()
-        running = true
-        let latency = Int((engine.outputNode.presentationLatency + AudioSessionConfigurator.outputLatency) * 1000)
-        self.state.withLock { $0.stats.outputLatencyMs = latency }
     }
 
     public func stop() {
-        guard running else { return }
-        running = false
-        engine.stop()
-        if let sourceNode { engine.detach(sourceNode) }
-        sourceNode = nil
-        AudioSessionConfigurator.deactivate()
+        lifecycleLock.withLock {
+            guard running else { return }
+            running = false
+            engine.stop()
+            if let sourceNode { engine.detach(sourceNode) }
+            sourceNode = nil
+            AudioSessionConfigurator.deactivate()
+        }
+        decoderLock.withLock { decoder = nil }
         state.withLock { $0 = State() }
-        decoder = nil
     }
 
     /// Nhận một gói media ptype 0x20. Gói sai chỉ bị đếm.
@@ -101,15 +107,18 @@ public final class AudioPlayer: @unchecked Sendable {
         do {
             let payload = try AudioPayload.decode(packet.payload)
             let pcm = try samples(from: payload)
+            // Tính biên độ peak ngoài lock để rút ngắn tối đa thời gian giữ lock với CoreAudio RT thread.
+            let peak = pcm.reduce(0) { max($0, abs(Int($1))) }
+            let nowMs = peak > Self.onsetPeak ? Int64(Date().timeIntervalSince1970 * 1000) : 0
             state.withLock { s in
                 s.stats.packets += 1
                 s.stats.codec = payload.codec
                 s.stats.hostHoldMs = Int(payload.holdMs)
-                s.stats.lastPeak = pcm.reduce(0) { max($0, abs(Int($1))) }
-                if s.stats.lastPeak > Self.onsetPeak {
+                s.stats.lastPeak = peak
+                if peak > Self.onsetPeak {
                     if s.quietPackets >= Self.onsetQuietPackets {
                         s.stats.onsets += 1
-                        s.stats.lastOnsetUnixMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        s.stats.lastOnsetUnixMs = nowMs
                     }
                     s.quietPackets = 0
                 } else {
@@ -127,29 +136,29 @@ public final class AudioPlayer: @unchecked Sendable {
         switch payload.codec {
         case .pcm: return AudioPacketizer.samples(fromLittleEndian: payload.data)
         case .aacEld:
-            if decoder == nil { decoder = try AacEldDecoder() }
-            guard let decoder else { throw AudioCodecError.unavailable }
-            return try decoder.decode(payload.data)
+            return try decoderLock.withLock {
+                if decoder == nil { decoder = try AacEldDecoder() }
+                guard let decoder else { throw AudioCodecError.unavailable }
+                return try decoder.decode(payload.data)
+            }
         }
     }
 
     private static func render(state: OSAllocatedUnfairLock<State>, frameCount: Int, into list: UnsafeMutablePointer<AudioBufferList>) {
-        let (pcm, muted) = state.withLock { ($0.jitter.pull(frames: frameCount), $0.muted) }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
         guard buffers.count >= 2,
               let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
               let right = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return }
-        if muted {
+        // Non-blocking trylock + zero-allocation pull trên CoreAudio RT thread để loại bỏ hoàn toàn priority inversion và malloc.
+        let acquired: Bool = state.withLockIfAvailableUnchecked { s in
+            s.jitter.pullDeinterleaved(frames: frameCount, intoLeft: left, intoRight: right, muted: s.muted)
+            return true
+        } ?? false
+        if !acquired {
             for i in 0..<frameCount {
                 left[i] = 0
                 right[i] = 0
             }
-            return
-        }
-        let scale = 1 / Float(Int16.max)
-        for i in 0..<frameCount {
-            left[i] = Float(pcm[2 * i]) * scale
-            right[i] = Float(pcm[2 * i + 1]) * scale
         }
     }
 }

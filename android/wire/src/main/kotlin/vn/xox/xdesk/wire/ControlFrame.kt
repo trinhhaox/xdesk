@@ -52,10 +52,13 @@ object ControlFrameCodec {
     fun decode(bytes: ByteArray, offset: Int = 0, end: Int = bytes.size, extraBulkAllowance: Int = 0): DecodedFrame? {
         val available = end - offset
         if (available < 4) return null
-        val head = ByteReader(bytes.copyOfRange(offset, offset + minOf(available, 5)))
-        val len = checkedLength(head.u32())
+        val rawLen = ((bytes[offset].toLong() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+            (bytes[offset + 3].toLong() and 0xFF)
+        val len = checkedLength(rawLen)
         if (available < 5) return null
-        val rawKind = head.u8()
+        val rawKind = bytes[offset + 4].toInt() and 0xFF
         val kind = ControlFrameKind.of(rawKind) ?: wireError(WireErrorCode.unknownFrameKind, "$rawKind")
         if (available - 5 < len - 1) return null
         val frame = ControlFrame(kind, bytes.copyOfRange(offset + 5, offset + 4 + len))
@@ -81,17 +84,20 @@ class ControlFrameDecoder {
 
     val bufferedCount: Int get() = end - start
 
-    fun append(bytes: ByteArray) {
-        if (end + bytes.size > buffer.size) {
+    fun append(bytes: ByteArray) = append(bytes, 0, bytes.size)
+
+    fun append(bytes: ByteArray, offset: Int, length: Int) {
+        if (length <= 0) return
+        if (end + length > buffer.size) {
             val live = end - start
-            val target = if (live + bytes.size <= buffer.size) buffer else ByteArray(maxOf(buffer.size * 2, live + bytes.size))
+            val target = if (live + length <= buffer.size) buffer else ByteArray(maxOf(buffer.size * 2, live + length))
             buffer.copyInto(target, 0, start, end)
             buffer = target
             start = 0
             end = live
         }
-        bytes.copyInto(buffer, end)
-        end += bytes.size
+        bytes.copyInto(buffer, end, offset, offset + length)
+        end += length
     }
 
     fun next(): ControlFrame? {

@@ -5,7 +5,10 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import vn.xox.xdesk.crypto.DeviceFingerprint
 
 /** Host đã ghép. `id` = fingerprint của `publicKey`; `lastAddress` dạng `host:port` (dùng khi nhập tay). */
@@ -29,25 +32,58 @@ interface KnownHostStore {
 
 /**
  * Lưu danh sách trong một file văn bản (mỗi host một dòng, trường mã hoá base64url), ghi nguyên tử (tạo file tạm rồi move).
- * File hỏng bị đổi tên thành `.corrupt` (không bao giờ xoá) và danh sách bắt đầu rỗng; [recoveredFromCorruption] báo cho UI.
+ * Khi có [macKey], file được ký HMAC-SHA256 (định dạng `v2`); file hỏng bị cách ly thành `.corrupt`, file bị sửa trái phép
+ * bị cách ly thành `.tampered`. Trùng fingerprint 64-bit với khoá khác bị từ chối (`IllegalStateException`).
  */
-class FileKnownHostStore(private val file: File) : KnownHostStore {
+class FileKnownHostStore(
+    private val file: File,
+    private val macKey: ByteArray? = null,
+) : KnownHostStore {
     private val hosts = LinkedHashMap<String, KnownHost>()
 
-    /** `true` nếu lần mở này phải cách ly một file hỏng. */
+    /** `true` nếu lần mở này phải cách ly một file hỏng hoặc bị sửa trái phép. */
     var recoveredFromCorruption = false
+        private set
+
+    /** `true` nếu lần mở này phát hiện sai HMAC và đã cách ly file thành `.tampered`. */
+    var recoveredFromTampering = false
         private set
 
     init {
         if (file.exists()) {
             try {
-                file.readLines(StandardCharsets.UTF_8).forEachIndexed { index, line ->
-                    if (index == 0) require(line == HEADER) else if (line.isNotEmpty()) parse(line).let { hosts[it.id] = it }
+                val lines = file.readLines(StandardCharsets.UTF_8)
+                require(lines.isNotEmpty())
+                when (lines[0]) {
+                    HEADER_V1 -> {
+                        for (i in 1 until lines.size) {
+                            if (lines[i].isNotEmpty()) parse(lines[i]).let { hosts[it.id] = it }
+                        }
+                    }
+                    HEADER_V2 -> {
+                        val key = macKey
+                        val macIndex = lines.indexOfLast { it.startsWith(HMAC_PREFIX) }
+                        require(macIndex >= 1)
+                        val bodyLines = lines.subList(0, macIndex)
+                        if (key != null) {
+                            val expectedMac = Base64.getUrlDecoder().decode(lines[macIndex].removePrefix(HMAC_PREFIX))
+                            val actualMac = computeHmac(key, bodyLines.joinToString("\n", postfix = "\n"))
+                            if (!MessageDigest.isEqual(expectedMac, actualMac)) {
+                                quarantine(tampered = true)
+                            }
+                        }
+                        if (!recoveredFromTampering) {
+                            for (i in 1 until bodyLines.size) {
+                                if (bodyLines[i].isNotEmpty()) parse(bodyLines[i]).let { hosts[it.id] = it }
+                            }
+                        }
+                    }
+                    else -> throw IllegalArgumentException("Header không hợp lệ")
                 }
             } catch (e: IllegalArgumentException) {
-                quarantine()
+                quarantine(tampered = false)
             } catch (e: IndexOutOfBoundsException) {
-                quarantine()
+                quarantine(tampered = false)
             }
         }
     }
@@ -56,7 +92,11 @@ class FileKnownHostStore(private val file: File) : KnownHostStore {
 
     @Synchronized override fun add(name: String, publicKey: ByteArray, nowMs: Long): KnownHost {
         val id = DeviceFingerprint.make(publicKey)
-        val host = KnownHost(id, name, publicKey.copyOf(), hosts[id]?.lastAddress, hosts[id]?.addedMs ?: nowMs, nowMs)
+        val existing = hosts[id]
+        if (existing != null && !MessageDigest.isEqual(existing.publicKey, publicKey)) {
+            throw IllegalStateException("Trùng dấu vân tay thiết bị (deviceIdCollision): $id")
+        }
+        val host = KnownHost(id, name, publicKey.copyOf(), existing?.lastAddress, existing?.addedMs ?: nowMs, nowMs)
         hosts[id] = host
         persist()
         return host
@@ -85,14 +125,23 @@ class FileKnownHostStore(private val file: File) : KnownHostStore {
         persist()
     }
 
-    private fun quarantine() {
+    private fun quarantine(tampered: Boolean) {
         hosts.clear()
         recoveredFromCorruption = true
-        Files.move(file.toPath(), File(file.path + ".corrupt").toPath(), StandardCopyOption.REPLACE_EXISTING)
+        if (tampered) recoveredFromTampering = true
+        val suffix = if (tampered) ".tampered" else ".corrupt"
+        Files.move(file.toPath(), File(file.path + suffix).toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
     private fun persist() {
-        val text = (listOf(HEADER) + hosts.values.map(::encode)).joinToString("\n", postfix = "\n")
+        val key = macKey
+        val text = if (key != null) {
+            val body = (listOf(HEADER_V2) + hosts.values.map(::encode)).joinToString("\n", postfix = "\n")
+            val mac = b64(computeHmac(key, body))
+            body + HMAC_PREFIX + mac + "\n"
+        } else {
+            (listOf(HEADER_V1) + hosts.values.map(::encode)).joinToString("\n", postfix = "\n")
+        }
         val temp = File(file.path + ".tmp")
         try {
             file.parentFile?.mkdirs()
@@ -101,6 +150,12 @@ class FileKnownHostStore(private val file: File) : KnownHostStore {
         } catch (e: IOException) {
             throw IOException("Không lưu được danh sách host đã ghép", e)
         }
+    }
+
+    private fun computeHmac(key: ByteArray, body: String): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(body.toByteArray(StandardCharsets.UTF_8))
     }
 
     private fun encode(h: KnownHost): String = listOf(
@@ -122,5 +177,9 @@ class FileKnownHostStore(private val file: File) : KnownHostStore {
 
     private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
-    private companion object { const val HEADER = "xdesk-known-hosts v1" }
+    private companion object {
+        const val HEADER_V1 = "xdesk-known-hosts v1"
+        const val HEADER_V2 = "xdesk-known-hosts v2"
+        const val HMAC_PREFIX = "hmac\t"
+    }
 }

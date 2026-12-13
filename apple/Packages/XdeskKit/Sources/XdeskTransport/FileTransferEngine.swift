@@ -43,11 +43,25 @@ public struct FileTransferCompletion: Sendable, Equatable {
 }
 
 public enum FileTransferNaming {
-    /// Chỉ lấy tên tệp an toàn (loại bỏ đường dẫn thư mục, ký tự rỗng, `.` / `..`).
+    /// Chỉ lấy tên tệp an toàn (loại bỏ đường dẫn thư mục, ký tự điều khiển, dotfile ẩn, `.` / `..`, và cắt dưới 200 byte UTF-8).
     public static func sanitizedName(_ raw: String) -> String {
         let normalized = raw.replacingOccurrences(of: "\\", with: "/")
-        let last = normalized.split(separator: "/").last.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawLast = normalized.split(separator: "/").last.map(String.init) ?? ""
+        let cleanedScalars = rawLast.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+        var last = String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        while last.hasPrefix(".") { last.removeFirst() }
         if last.isEmpty || last == "." || last == ".." { return "file" }
+        if last.utf8.count > 200 {
+            let ext = (last as NSString).pathExtension
+            let suffix = (!ext.isEmpty && ext.utf8.count <= 20) ? ".\(ext)" : ""
+            let maxStemBytes = 200 - suffix.utf8.count
+            var stem = ""
+            for ch in (ext.isEmpty ? last : String(last.dropLast(ext.count + 1))) {
+                if stem.utf8.count + String(ch).utf8.count > maxStemBytes { break }
+                stem.append(ch)
+            }
+            last = (stem.isEmpty ? "file" : stem) + suffix
+        }
         return last
     }
 
@@ -89,7 +103,11 @@ public actor FileTransferReceiver {
         var handle: FileHandle?
         var hasher: SHA256
         var receivedBytes: UInt64 = 0
+        var lastProgressUptime: TimeInterval = 0
     }
+
+    private static let maxConcurrentTransfers = 4
+    private static let progressIntervalSeconds: TimeInterval = 0.05
 
     private let directoryProvider: @Sendable () -> URL
     private let onProgress: @Sendable (FileTransferProgress?) -> Void
@@ -119,6 +137,10 @@ public actor FileTransferReceiver {
         if let existing = transfers.removeValue(forKey: start.id) {
             try? existing.handle?.close()
             try? FileManager.default.removeItem(at: existing.partURL)
+        }
+        guard transfers.count < Self.maxConcurrentTransfers else {
+            onFailed(FileTransferNaming.sanitizedName(start.name), "Quá nhiều tệp đang nhận cùng lúc")
+            return
         }
         let dir = directoryProvider()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -157,11 +179,16 @@ public actor FileTransferReceiver {
             try handle.write(contentsOf: Data(bytes))
             active.hasher.update(data: bytes)
             active.receivedBytes += UInt64(bytes.count)
+            let now = ProcessInfo.processInfo.systemUptime
+            let shouldEmit = active.receivedBytes >= active.totalBytes || (now - active.lastProgressUptime) >= Self.progressIntervalSeconds
+            if shouldEmit { active.lastProgressUptime = now }
             transfers[pending.id] = active
-            onProgress(FileTransferProgress(
-                id: active.id, fileName: active.fileName, direction: .receiving,
-                transferredBytes: active.receivedBytes, totalBytes: active.totalBytes
-            ))
+            if shouldEmit {
+                onProgress(FileTransferProgress(
+                    id: active.id, fileName: active.fileName, direction: .receiving,
+                    transferredBytes: active.receivedBytes, totalBytes: active.totalBytes
+                ))
+            }
         } catch {
             cleanup(id: pending.id, notifyError: "Lỗi ghi tệp: \(error.localizedDescription)")
         }
@@ -230,13 +257,14 @@ public enum FileTransferSender {
         cancelReason: @escaping @Sendable () -> String = { "cancelled" },
         onProgress: @escaping @Sendable (FileTransferProgress?) -> Void = { _ in }
     ) async throws {
-        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let resolvedURL = url.resolvingSymlinksInPath()
+        let attrs = try FileManager.default.attributesOfItem(atPath: resolvedURL.path)
         let totalBytes = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         guard totalBytes <= FileTransferLimits.maxBytes else {
             throw WireError.invalidField("file.start.size")
         }
         let fileName = FileTransferNaming.sanitizedName(url.lastPathComponent)
-        let handle = try FileHandle(forReadingFrom: url)
+        let handle = try FileHandle(forReadingFrom: resolvedURL)
         defer { try? handle.close() }
 
         _ = try await connection.send(.fileStart(FileStart(id: id, name: fileName, size: totalBytes)))

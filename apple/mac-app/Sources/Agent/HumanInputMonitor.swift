@@ -23,6 +23,10 @@ final class HumanInputMonitor: @unchecked Sendable {
         self.onHumanInput = onHumanInput
     }
 
+    deinit {
+        stop()
+    }
+
     var isRunning: Bool { tap != nil }
 
     /// Gọi trên main thread (gắn vào run loop chính).

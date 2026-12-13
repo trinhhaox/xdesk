@@ -20,9 +20,12 @@ public struct AudioJitterBuffer: Sendable {
         public var resets = 0
     }
 
+    private static let initialCapacity = AudioPayload.sampleRate * AudioPayload.channels / 4 // 250 ms
+
     public private(set) var counters = Counters()
-    private var samples: [Int16] = []
+    private var samples: [Int16] = [Int16](repeating: 0, count: initialCapacity)
     private var head = 0
+    private var count = 0
     private var started = false
     private var lastSequence: UInt32?
     private var lastPacketFrames = AudioPayload.pcmFramesPerPacket
@@ -30,7 +33,7 @@ public struct AudioJitterBuffer: Sendable {
     public init() {}
 
     /// Số mẫu/kênh đang chờ phát.
-    public var bufferedFrames: Int { (samples.count - head) / Self.channels }
+    public var bufferedFrames: Int { count / Self.channels }
     public var depthMs: Int { bufferedFrames / Self.framesPerMs }
 
     /// Nhận một gói đã giải mã. Gói cũ/trùng bị bỏ.
@@ -43,7 +46,7 @@ public struct AudioJitterBuffer: Sendable {
         }
         lastSequence = sequence
         lastPacketFrames = pcm.count / Self.channels
-        samples.append(contentsOf: pcm)
+        append(pcm)
         counters.packetsAccepted += 1
         trimIfOverflowing()
     }
@@ -51,25 +54,68 @@ public struct AudioJitterBuffer: Sendable {
     /// Lấy đúng `frames` mẫu/kênh cho thiết bị phát; thiếu thì bù im lặng.
     public mutating func pull(frames: Int) -> [Int16] {
         let want = frames * Self.channels
+        var out = [Int16](repeating: 0, count: want)
         if !started {
-            guard bufferedFrames >= Self.targetMs * Self.framesPerMs else { return [Int16](repeating: 0, count: want) }
+            guard bufferedFrames >= Self.targetMs * Self.framesPerMs else { return out }
             started = true
         }
-        let available = min(want, samples.count - head)
-        var out = Array(samples[head..<head + available])
-        head += available
+        let available = min(want, count)
+        let cap = samples.count
+        for i in 0..<available {
+            out[i] = samples[(head + i) % cap]
+        }
+        head = (head + available) % cap
+        count -= available
         if available < want {
-            out.append(contentsOf: [Int16](repeating: 0, count: want - available))
             started = false
             counters.underruns += 1
         }
-        compactIfNeeded()
         return out
     }
 
+    /// Ghi thẳng `frames` mẫu/kênh sang 2 buffer Float (L/R) của CoreAudio — hoàn toàn không cấp phát bộ nhớ (zero-allocation).
+    public mutating func pullDeinterleaved(
+        frames: Int,
+        intoLeft left: UnsafeMutablePointer<Float>,
+        intoRight right: UnsafeMutablePointer<Float>,
+        muted: Bool
+    ) {
+        let want = frames * Self.channels
+        if !started {
+            guard bufferedFrames >= Self.targetMs * Self.framesPerMs else {
+                for i in 0..<frames { left[i] = 0; right[i] = 0 }
+                return
+            }
+            started = true
+        }
+        let available = min(want, count)
+        let availableFrames = available / Self.channels
+        let cap = samples.count
+        if muted {
+            for i in 0..<frames { left[i] = 0; right[i] = 0 }
+        } else {
+            let scale: Float = 1 / Float(Int16.max)
+            for i in 0..<availableFrames {
+                let idx = (head + 2 * i) % cap
+                let nextIdx = (idx + 1) % cap
+                left[i] = Float(samples[idx]) * scale
+                right[i] = Float(samples[nextIdx]) * scale
+            }
+            if availableFrames < frames {
+                for i in availableFrames..<frames { left[i] = 0; right[i] = 0 }
+            }
+        }
+        head = (head + available) % cap
+        count -= available
+        if available < want {
+            started = false
+            counters.underruns += 1
+        }
+    }
+
     public mutating func reset() {
-        samples.removeAll(keepingCapacity: true)
         head = 0
+        count = 0
         started = false
         lastSequence = nil
         counters.resets += 1
@@ -77,20 +123,52 @@ public struct AudioJitterBuffer: Sendable {
 
     private mutating func conceal(packets: Int) {
         let frames = packets * lastPacketFrames
-        samples.append(contentsOf: [Int16](repeating: 0, count: frames * Self.channels))
+        appendZeros(frames * Self.channels)
         counters.concealedFrames += frames
+    }
+
+    private mutating func append(_ pcm: [Int16]) {
+        let n = pcm.count
+        if count + n > samples.count { grow(needed: count + n) }
+        let cap = samples.count
+        let tail = (head + count) % cap
+        let firstPart = min(n, cap - tail)
+        for i in 0..<firstPart { samples[tail + i] = pcm[i] }
+        let rest = n - firstPart
+        if rest > 0 {
+            for i in 0..<rest { samples[i] = pcm[firstPart + i] }
+        }
+        count += n
+    }
+
+    private mutating func appendZeros(_ n: Int) {
+        if count + n > samples.count { grow(needed: count + n) }
+        let cap = samples.count
+        let tail = (head + count) % cap
+        let firstPart = min(n, cap - tail)
+        for i in 0..<firstPart { samples[tail + i] = 0 }
+        let rest = n - firstPart
+        if rest > 0 {
+            for i in 0..<rest { samples[i] = 0 }
+        }
+        count += n
+    }
+
+    private mutating func grow(needed: Int) {
+        let newCap = max(needed, samples.count * 2)
+        var bigger = [Int16](repeating: 0, count: newCap)
+        let cap = samples.count
+        for i in 0..<count { bigger[i] = samples[(head + i) % cap] }
+        samples = bigger
+        head = 0
     }
 
     private mutating func trimIfOverflowing() {
         guard depthMs > Self.overflowMs else { return }
         let keep = Self.targetMs * Self.framesPerMs * Self.channels
-        head = samples.count - keep
+        let drop = count - keep
+        head = (head + drop) % samples.count
+        count = keep
         counters.overflowTrims += 1
-    }
-
-    private mutating func compactIfNeeded() {
-        guard head > 16_384 else { return }
-        samples.removeFirst(head)
-        head = 0
     }
 }

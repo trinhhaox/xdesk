@@ -194,7 +194,7 @@ class UdpMediaChannel private constructor(
         if (closed) return
         closed = true
         selector?.wakeup()
-        if (::thread.isInitialized) thread.join(500)
+        if (::thread.isInitialized && Thread.currentThread() !== thread) thread.join(500)
         try { channel?.close() } catch (e: IOException) { /* đã đóng */ }
         try { selector?.close() } catch (e: IOException) { /* đã đóng */ }
     }

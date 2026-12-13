@@ -211,7 +211,7 @@ class ControlConnection private constructor(private val socket: Socket, private 
                 transportError(TransportErrorCode.CONNECTION_FAILED, e.message, e)
             }
             if (n < 0) return null
-            decoder.append(readBuffer.copyOf(n))
+            decoder.append(readBuffer, 0, n)
         }
     }
 

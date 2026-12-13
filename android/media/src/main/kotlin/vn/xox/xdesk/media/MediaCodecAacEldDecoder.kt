@@ -39,9 +39,11 @@ class MediaCodecAacEldDecoder : AacEldUnitDecoder {
     }
 
     private fun drain(): ShortArray {
-        var out = ShortArray(0)
+        var out: ShortArray? = null
         while (true) {
-            val index = codec.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
+            // Sau khi đã lấy được ít nhất 1 khối PCM, dùng timeout 0 để không chờ vô ích 10ms trên mỗi gói.
+            val timeoutUs = if (out == null) OUTPUT_TIMEOUT_US else 0L
+            val index = codec.dequeueOutputBuffer(info, timeoutUs)
             when {
                 index >= 0 -> {
                     val buffer = checkNotNull(codec.getOutputBuffer(index)) { "MediaCodec không cấp bộ đệm ra" }
@@ -50,9 +52,9 @@ class MediaCodecAacEldDecoder : AacEldUnitDecoder {
                     val chunk = ShortArray(info.size / 2)
                     buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(chunk)
                     codec.releaseOutputBuffer(index, false)
-                    out += chunk
+                    out = if (out == null) chunk else out + chunk
                 }
-                index == MediaCodec.INFO_TRY_AGAIN_LATER -> return out
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> return out ?: EMPTY_SHORTS
                 else -> Unit // đổi định dạng/bộ đệm ra: đọc tiếp
             }
         }
@@ -68,6 +70,7 @@ class MediaCodecAacEldDecoder : AacEldUnitDecoder {
     }
 
     private companion object {
+        val EMPTY_SHORTS = ShortArray(0)
         const val INPUT_TIMEOUT_US = 5_000L
         const val OUTPUT_TIMEOUT_US = 10_000L
         const val FRAME_US = AudioPayload.AAC_FRAMES_PER_UNIT * 1_000_000L / AudioPayload.SAMPLE_RATE

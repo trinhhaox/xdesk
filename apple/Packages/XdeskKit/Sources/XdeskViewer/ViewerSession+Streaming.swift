@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XdeskMedia
 import XdeskTransport
 import XdeskWire
@@ -67,33 +68,64 @@ extension ViewerSession {
         }
     }
 
-    // MARK: Video
+    // MARK: Video (chạy ngoài @MainActor để không chặn UI / touch latency)
 
-    func consume(_ events: AsyncStream<UdpMediaChannel.Event>) async {
+    nonisolated static func consumeMedia(
+        events: AsyncStream<UdpMediaChannel.Event>,
+        renderer: VideoLayerRenderer,
+        factoryLock: OSAllocatedUnfairLock<SampleBufferFactory>,
+        statsLock: OSAllocatedUnfairLock<ViewerStats>,
+        audioPlayer: AudioPlayer?,
+        log: Logger,
+        session: ViewerSession?
+    ) async {
+        var lastVideoSize: CGSize?
         for await event in events {
             switch event {
-            case .frame(let frame): render(frame)
-            case .keyframeNeeded: await requestKeyframe()
+            case .frame(let frame):
+                statsLock.withLock { $0.record(frameNo: frame.frameNo, byteCount: frame.data.count) }
+                do {
+                    let outcome: (hasSample: Bool, enqueued: Bool, size: CGSize?) = try factoryLock.withLockUnchecked { factory in
+                        guard let sample = try factory.makeSampleBuffer(annexB: frame.data, ptsMs: frame.ptsMs, isKeyframe: frame.isKeyframe) else {
+                            return (false, false, nil)
+                        }
+                        let result = renderer.enqueueOffMain(sample)
+                        return (true, result.enqueued, result.size)
+                    }
+                    if outcome.hasSample {
+                        if let size = outcome.size, size != lastVideoSize {
+                            lastVideoSize = size
+                            await MainActor.run { renderer.updateVideoSize(size) }
+                        }
+                        if !outcome.enqueued {
+                            Task { @MainActor [weak session] in await session?.requestKeyframe() }
+                        }
+                    } else if !frame.isKeyframe {
+                        Task { @MainActor [weak session] in await session?.requestKeyframe() }
+                    }
+                } catch {
+                    log.error("decode failed: \(error.localizedDescription, privacy: .public)")
+                    Task { @MainActor [weak session] in await session?.requestKeyframe() }
+                }
+            case .keyframeNeeded:
+                await MainActor.run { [weak session] in
+                    guard let session else { return }
+                    Task { await session.requestKeyframe() }
+                }
             case .packet(let packet):
-                handleInputAck(packet)
-                handleAudio(packet)
-            case .peerConnected: break
-            case .linkLost: await fail(String(localized: "Mất liên lạc với host (UDP)", bundle: .module), transient: true)
+                if packet.header.type == .audio {
+                    audioPlayer?.ingest(packet)
+                } else {
+                    await MainActor.run { [weak session] in session?.handleInputAck(packet) }
+                }
+            case .peerConnected:
+                break
+            case .linkLost:
+                await MainActor.run { [weak session] in
+                    guard let session else { return }
+                    Task { await session.fail(String(localized: "Mất liên lạc với host (UDP)", bundle: .module), transient: true) }
+                }
             }
-        }
-    }
-
-    private func render(_ frame: AssembledFrame) {
-        stats.record(frameNo: frame.frameNo, byteCount: frame.data.count)
-        do {
-            if let sample = try factory.makeSampleBuffer(annexB: frame.data, ptsMs: frame.ptsMs, isKeyframe: frame.isKeyframe) {
-                if !renderer.enqueue(sample) { Task { await requestKeyframe() } }
-            } else if !frame.isKeyframe {
-                Task { await requestKeyframe() }
-            }
-        } catch {
-            log.error("decode failed: \(error.localizedDescription, privacy: .public)")
-            Task { await requestKeyframe() }
         }
     }
 
@@ -115,7 +147,7 @@ extension ViewerSession {
 
     private func reportNow() async {
         let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
-        guard let window = stats.closeWindow(nowMs: now), let connection else { return }
+        guard let window = statsLock.withLock({ $0.closeWindow(nowMs: now) }), let connection else { return }
         updateRates(fps: window.fps, recvKbps: window.recvKbps)
         refreshAudioStats()
         #if DEBUG

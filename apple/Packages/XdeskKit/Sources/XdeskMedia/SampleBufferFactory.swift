@@ -4,8 +4,8 @@ import XdeskWire
 
 /// Dựng `CMSampleBuffer` (DisplayImmediately) từ access unit Annex B. Giữ format description theo tham số mới nhất;
 /// khung đến trước keyframe đầu tiên (chưa có tham số) → `nil` (người gọi nên gửi `keyframe.request`).
-/// Một luồng giải mã dùng một factory; không thread-safe.
-public struct SampleBufferFactory {
+/// Một luồng giải mã dùng một factory; khi chia sẻ giữa các task cần bọc sau lock.
+public struct SampleBufferFactory: @unchecked Sendable {
     private let assembler: FrameAssembler
     private var parameterSets: [[UInt8]] = []
     public private(set) var formatDescription: CMVideoFormatDescription?

@@ -283,13 +283,21 @@ actor HostSession {
         report(.streaming(mode: mode, width: width, height: height, info: info))
     }
 
-    static func pumpFrames(_ encoder: VideoEncoder, counter: FrameCounter, to channel: UdpMediaChannel) async {
+    static func pumpFrames(
+        _ encoder: VideoEncoder,
+        counter: FrameCounter,
+        to channel: UdpMediaChannel,
+        onFailure: (@Sendable (Error) -> Void)? = nil
+    ) async {
         do {
             for try await frame in encoder.frames {
                 try await channel.sendFrame(frame.data, frameNo: counter.next(), ptsMs: frame.ptsMs, isKeyframe: frame.isKeyframe)
             }
+        } catch is CancellationError {
+            // Huỷ chủ động khi dừng/reconfigure pipeline.
         } catch {
             Logger(subsystem: "vn.xox.xdesk", category: "host-session").error("frame pump stopped: \(error.localizedDescription, privacy: .public)")
+            onFailure?(error)
         }
     }
 

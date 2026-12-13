@@ -41,6 +41,7 @@ public actor UdpMediaChannel {
     var candidates: [NWConnection] = []
     var listener: NWListener?
     var history = MediaSendHistory()
+    var lastResendMs: [UInt64: Int] = [:]
     var reassembler = Reassembler()
     var frameGate = FrameOrderGate()
     var nackTracker = NackTracker()
@@ -146,11 +147,38 @@ public actor UdpMediaChannel {
 
     func setOutgoingFilter(_ filter: (@Sendable (MediaPacket) -> Bool)?) { outgoingFilter = filter }
 
-    /// Cắt một access unit (Annex B) thành gói và gửi.
+    /// Cắt một access unit (Annex B) thành gói và gửi (gom batch UDP cho frame nhiều mảnh để giảm actor-hop và syscall).
     public func sendFrame(_ accessUnit: [UInt8], frameNo: UInt32, ptsMs: UInt32, isKeyframe: Bool) async throws {
         let packets = try packetizer.packetize(frame: accessUnit, frameNo: frameNo, ptsMs: ptsMs, isKeyframe: isKeyframe)
         history.store(frameNo: frameNo, packets: packets)
-        for packet in packets { try await transmit(packet) }
+        if tcpSink != nil || packets.count <= 1 {
+            for packet in packets { try await transmit(packet) }
+            return
+        }
+        guard let peer else { throw TransportError.noPeer }
+        var datagrams: [Data] = []
+        datagrams.reserveCapacity(packets.count)
+        for packet in packets {
+            if outgoingFilter?(packet) == true { continue }
+            datagrams.append(Data(try datagram(for: packet)))
+        }
+        guard !datagrams.isEmpty else { return }
+        // Gửi theo từng lô tối đa 16 gói (chỉ await gói cuối mỗi lô) để giảm actor-hop mà không gộp datagram UDP.
+        let batchSize = 16
+        var idx = 0
+        while idx < datagrams.count {
+            let end = min(idx + batchSize, datagrams.count)
+            let lastIndex = end - 1
+            for i in idx..<lastIndex {
+                peer.send(content: datagrams[i], isComplete: true, completion: .contentProcessed { _ in })
+            }
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                peer.send(content: datagrams[lastIndex], isComplete: true, completion: .contentProcessed { error in
+                    if let error { cont.resume(throwing: TransportError.connectionFailed("\(error)")) } else { cont.resume() }
+                })
+            }
+            idx = end
+        }
     }
 
     public func sendPacket(_ packet: MediaPacket) async throws { try await transmit(packet) }

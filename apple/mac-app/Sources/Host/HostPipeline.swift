@@ -14,6 +14,8 @@ final class HostPipeline: @unchecked Sendable {
     private let audioSink: (@Sendable (_ samples: [Int16], _ captureMs: Double, _ nowMs: Double) -> Void)?
     private let log = Logger(subsystem: "vn.xox.xdesk", category: "host-pipeline")
     private let lock = NSLock()
+    /// Tuần tự hoá việc cấp PTS và gọi `VTCompressionSessionEncodeFrame` để tránh PTS đảo thứ tự giữa SCK, keyframe và idle repeater.
+    private let encodeLock = NSLock()
     private let origin: Double
     private var capture: CaptureService?
     private var latest: CapturedFrame?
@@ -37,7 +39,8 @@ final class HostPipeline: @unchecked Sendable {
         self.displayID = displayID
         self.settings = settings
         self.onStop = onStop
-        encoder = try VideoEncoder(settings: settings)
+        // Giới hạn hàng đợi khung đã mã hoá để tránh tích tụ độ trễ & RAM khi mạng chậm.
+        encoder = try VideoEncoder(settings: settings, maxBufferedFrames: 4)
     }
 
     func start() async throws {
@@ -48,10 +51,10 @@ final class HostPipeline: @unchecked Sendable {
 
     private func startCaptureOnly() async throws {
         var audioHandler: (@Sendable (CMSampleBuffer) -> Void)?
-        if audioSink != nil { audioHandler = { [self] sample in self.handleAudio(sample) } }
+        if audioSink != nil { audioHandler = { [weak self] sample in self?.handleAudio(sample) } }
         let service = CaptureService(
             displayID: displayID, width: settings.width, height: settings.height, fps: settings.fps,
-            onFrame: { [self] frame in handle(frame) }, onStop: onStop,
+            onFrame: { [weak self] frame in self?.handle(frame) }, onStop: onStop,
             onAudio: audioHandler
         )
         try await service.start()
@@ -147,12 +150,19 @@ final class HostPipeline: @unchecked Sendable {
     }
 
     private func encode(_ frame: CapturedFrame, flushable: Bool = true) {
-        do {
-            try encoder.encode(frame.pixelBuffer, ptsMs: nextPtsMs())
-            if flushable { idleRepeater.frameEncoded() }
-        } catch {
-            log.error("encode failed: \(error.localizedDescription, privacy: .public)")
-            onStop(error)
+        let encodeError: Error? = encodeLock.withLock {
+            do {
+                try encoder.encode(frame.pixelBuffer, ptsMs: nextPtsMs())
+                return nil
+            } catch {
+                return error
+            }
+        }
+        if let encodeError {
+            log.error("encode failed: \(encodeError.localizedDescription, privacy: .public)")
+            onStop(encodeError)
+        } else if flushable {
+            idleRepeater.frameEncoded()
         }
     }
 

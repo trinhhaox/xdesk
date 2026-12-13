@@ -156,6 +156,8 @@ class StreamViewport(context: Context) : FrameLayout(context) {
         return VideoPan.offset(focusY, height.toFloat(), obscured, bottom, FOCUS_MARGIN_DP * resources.displayMetrics.density)
     }
 
+    private val cursorPath = Path()
+
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         val (cx, cy) = router?.cursor ?: return
@@ -163,15 +165,16 @@ class StreamViewport(context: Context) : FrameLayout(context) {
         if (m == null || cursorUntil == 0L) return
         val (x, y) = viewport.toView(m.originX + cx * m.width, m.originY + cy * m.height, m)
         val unit = resources.displayMetrics.density
-        val arrow = Path().apply {
+        cursorPath.rewind()
+        cursorPath.apply {
             moveTo(x, y - panY); lineTo(x, y - panY + 17 * unit); lineTo(x + 4.2f * unit, y - panY + 13.2f * unit)
             lineTo(x + 7 * unit, y - panY + 19.5f * unit); lineTo(x + 9.8f * unit, y - panY + 18.3f * unit)
             lineTo(x + 7 * unit, y - panY + 12.2f * unit); lineTo(x + 12 * unit, y - panY + 12.2f * unit); close()
         }
         cursorPaint.style = Paint.Style.FILL; cursorPaint.color = android.graphics.Color.WHITE
-        canvas.drawPath(arrow, cursorPaint)
+        canvas.drawPath(cursorPath, cursorPaint)
         cursorPaint.style = Paint.Style.STROKE; cursorPaint.strokeWidth = 1.2f * unit; cursorPaint.color = android.graphics.Color.BLACK
-        canvas.drawPath(arrow, cursorPaint)
+        canvas.drawPath(cursorPath, cursorPaint)
     }
 
     private companion object {

@@ -73,6 +73,11 @@ final class AgentRuntime {
         banner?.hide()
         displays.destroy()
         refs.replace(with: [])
+        let pending = pendingHelpRequests
+        pendingHelpRequests.removeAll()
+        for continuation in pending.values {
+            continuation.resume(returning: false)
+        }
     }
 
     private func applyControl(_ snapshot: ControlSnapshot) {

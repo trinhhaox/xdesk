@@ -10,9 +10,9 @@ android {
     defaultConfig {
         applicationId = "vn.xox.xdesk"
         minSdk = 31
-        targetSdk = 36
-        versionCode = 11
-        versionName = "0.2.1-beta"
+        targetSdk = 34
+        versionCode = 12
+        versionName = "0.2.3-beta"
     }
     buildFeatures { compose = true }
     // Khoá ký đọc từ biến môi trường do tools/release-android.sh đặt; không bao giờ nằm trong repo.

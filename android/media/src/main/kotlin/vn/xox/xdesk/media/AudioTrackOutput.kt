@@ -10,7 +10,7 @@ import vn.xox.xdesk.wire.AudioPayload
  * Bộ đệm của track chỉ lớn hơn mức tối thiểu của thiết bị đúng một chút để giữ trễ thấp mà không underrun ở thiết bị chậm.
  */
 class AudioTrackOutput : PcmOutput {
-    private var track: AudioTrack? = null
+    @Volatile private var track: AudioTrack? = null
 
     override val outputLatencyMs: Int
         get() {

@@ -32,8 +32,29 @@ data class FileTransferCompletion(
 
 object FileTransferNaming {
     fun sanitizedName(raw: String): String {
-        val last = raw.replace('\\', '/').split('/').lastOrNull { it.isNotEmpty() }?.trim().orEmpty()
-        return if (last.isEmpty() || last == "." || last == "..") "file" else last
+        val rawLast = raw.replace('\\', '/').split('/').lastOrNull { it.isNotEmpty() }.orEmpty()
+        val cleaned = buildString(rawLast.length) {
+            for (ch in rawLast) {
+                if (ch.code >= 0x20 && ch.code != 0x7F) append(ch)
+            }
+        }.trim().trimStart('.')
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return "file"
+        if (cleaned.toByteArray(Charsets.UTF_8).size <= 200) return cleaned
+        val dot = cleaned.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < cleaned.length - 1
+        val ext = if (hasExt) cleaned.substring(dot) else ""
+        val suffix = if (ext.toByteArray(Charsets.UTF_8).size <= 20) ext else ""
+        val stemSrc = if (suffix.isEmpty()) cleaned else cleaned.substring(0, dot)
+        val maxStemBytes = 200 - suffix.toByteArray(Charsets.UTF_8).size
+        val stem = StringBuilder()
+        var used = 0
+        for (ch in stemSrc) {
+            val bytes = ch.toString().toByteArray(Charsets.UTF_8).size
+            if (used + bytes > maxStemBytes) break
+            stem.append(ch)
+            used += bytes
+        }
+        return (if (stem.isEmpty()) "file" else stem.toString()) + suffix
     }
 
     fun uniqueName(preferredName: String, exists: (String) -> Boolean): String {
@@ -84,16 +105,25 @@ class FileTransferReceiver(
     private val transfers = HashMap<String, Active>()
     private var pendingBulk: Pair<String, Int>? = null
 
+    private companion object {
+        const val MAX_CONCURRENT_TRANSFERS = 4
+    }
+
     fun handleStart(start: ControlMessage.FileStart) {
         val name = FileTransferNaming.sanitizedName(start.name)
         if (start.size < 0L || start.size > FileTransferLimits.MAX_BYTES) {
             onFailed(name, "Tệp vượt quá giới hạn 2 GB")
             return
         }
+        var tooMany = false
         val active = synchronized(lock) {
             transfers.remove(start.id)?.let { old ->
                 runCatching { old.output.close() }
                 old.partFile.delete()
+            }
+            if (transfers.size >= MAX_CONCURRENT_TRANSFERS) {
+                tooMany = true
+                return@synchronized null
             }
             tempDirectory.mkdirs()
             val part = File(tempDirectory, ".xdesk-${UUID.randomUUID()}.part")
@@ -114,6 +144,10 @@ class FileTransferReceiver(
             )
             transfers[start.id] = created
             created
+        }
+        if (tooMany) {
+            onFailed(name, "Quá nhiều tệp đang nhận cùng lúc")
+            return
         }
         if (active == null) {
             onFailed(name, "Không tạo được tệp tạm")

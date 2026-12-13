@@ -1,7 +1,7 @@
 import Foundation
 
 /// Số liệu thu theo cửa sổ 500 ms cho `net.report`: mất khung (khoảng trống frameNo), băng thông nhận, fps hiển thị.
-struct ViewerStats {
+struct ViewerStats: Sendable {
     struct Window {
         let lossPermille: Int
         let recvKbps: Int

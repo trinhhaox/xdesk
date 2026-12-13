@@ -45,7 +45,10 @@ class AudioPlayer(
     private val decoderFactory: () -> AacEldUnitDecoder,
 ) {
     private val lock = Any()
+    private val decoderLock = Any()
     private val jitter = AudioJitterBuffer()
+    private val pumpBuffer = ShortArray(PUMP_FRAMES * AudioPayload.CHANNELS)
+    private val silenceBuffer = ShortArray(PUMP_FRAMES * AudioPayload.CHANNELS)
     private var decoder: AacEldUnitDecoder? = null
     private var packets = 0
     private var malformed = 0
@@ -77,13 +80,16 @@ class AudioPlayer(
     fun stop() {
         if (running) {
             running = false
+            // Ngừng AudioTrack trước để giải phóng WRITE_BLOCKING ngay, tránh chờ oan 500ms trong join().
+            output.stop()
             thread?.join(500)
             thread = null
-            output.stop()
         }
-        synchronized(lock) {
+        synchronized(decoderLock) {
             decoder?.release()
             decoder = null
+        }
+        synchronized(lock) {
             jitter.reset()
             packets = 0
             malformed = 0
@@ -108,23 +114,32 @@ class AudioPlayer(
             synchronized(lock) { malformed++ }
         } catch (e: RuntimeException) {
             // MediaCodec hỏng trên gói này: bỏ gói, đếm lỗi; tạo lại decoder ở gói kế.
-            synchronized(lock) {
-                malformed++
+            synchronized(decoderLock) {
                 decoder?.release()
                 decoder = null
             }
+            synchronized(lock) { malformed++ }
         }
     }
 
     /** Rút [frames] mẫu/kênh từ jitter buffer và ghi ra thiết bị (luồng phát; test gọi trực tiếp). */
     internal fun pump(frames: Int) {
-        val pcm = synchronized(lock) { jitter.pull(frames) }
-        output.write(if (muted) ShortArray(pcm.size) else pcm)
+        val want = frames * AudioPayload.CHANNELS
+        val pcm = if (want == pumpBuffer.size) {
+            synchronized(lock) { jitter.pullInto(frames, pumpBuffer) }
+            if (muted) silenceBuffer else pumpBuffer
+        } else {
+            val pulled = synchronized(lock) { jitter.pull(frames) }
+            if (muted) ShortArray(pulled.size) else pulled
+        }
+        output.write(pcm)
     }
 
     private fun samples(payload: AudioPayload): ShortArray = when (payload.codec) {
         AudioCodec.PCM -> pcmFromLittleEndian(payload.data)
-        AudioCodec.AAC_ELD -> synchronized(lock) { decoder ?: decoderFactory().also { decoder = it } }.decode(payload.data)
+        AudioCodec.AAC_ELD -> synchronized(decoderLock) {
+            (decoder ?: decoderFactory().also { decoder = it }).decode(payload.data)
+        }
     }
 
     companion object {

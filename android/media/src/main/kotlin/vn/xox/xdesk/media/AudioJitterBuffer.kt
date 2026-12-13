@@ -53,14 +53,24 @@ class AudioJitterBuffer {
 
     /** Lấy đúng [frames] mẫu/kênh cho thiết bị phát; thiếu thì bù im lặng. */
     fun pull(frames: Int): ShortArray {
+        val out = ShortArray(frames * CHANNELS)
+        pullInto(frames, out)
+        return out
+    }
+
+    /** Ghi đúng [frames] mẫu/kênh vào mảng [out] có sẵn để tránh cấp phát bộ nhớ trên luồng phát. */
+    fun pullInto(frames: Int, out: ShortArray) {
         val want = frames * CHANNELS
-        val out = ShortArray(want)
         if (!started) {
-            if (bufferedFrames < targetMs * FRAMES_PER_MS) return out
+            if (bufferedFrames < targetMs * FRAMES_PER_MS) {
+                out.fill(0, 0, want)
+                return
+            }
             started = true
         }
         val available = minOf(want, size)
         for (i in 0 until available) out[i] = samples[(head + i) % samples.size]
+        if (available < want) out.fill(0, available, want)
         head = (head + available) % samples.size
         size -= available
         if (available < want) {
@@ -68,7 +78,6 @@ class AudioJitterBuffer {
             counters.underruns++
             targetMs = minOf(MAX_TARGET_MS, targetMs + TARGET_STEP_MS)
         }
-        return out
     }
 
     fun reset() {

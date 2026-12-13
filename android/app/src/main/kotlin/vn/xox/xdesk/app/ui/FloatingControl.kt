@@ -104,7 +104,7 @@ class DockShortcut(
 @Composable
 fun FloatingControl(
     store: FloatingControlStore,
-    status: String,
+    statusProvider: () -> String,
     activeWorkMode: WorkMode,
     onSelectWorkMode: (WorkMode) -> Unit,
     actions: List<FloatingAction>,
@@ -158,13 +158,7 @@ fun FloatingControl(
                     .shadow(8.dp, RoundedCornerShape(14.dp)).background(Panel, RoundedCornerShape(14.dp)).border(1.dp, PanelOutline, RoundedCornerShape(14.dp))
                     .verticalScroll(rememberScrollState()).padding(6.dp),
             ) {
-                if (status.isNotBlank()) {
-                    Text(
-                        status, color = XdeskOverlay.contentMuted, fontSize = 11.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
+                FloatingStatusLine(statusProvider)
                 Text(
                     "Chế độ làm việc",
                     color = XdeskOverlay.contentMuted,
@@ -498,6 +492,18 @@ fun FloatingControl(
                 },
             contentAlignment = Alignment.Center,
         ) { Icon(if (expanded) Icons.Filled.Close else XdeskIcons.Ellipsis, contentDescription = null, tint = XdeskOverlay.content, modifier = Modifier.size(24.dp)) }
+    }
+}
+
+@Composable
+private fun FloatingStatusLine(statusProvider: () -> String) {
+    val status = statusProvider()
+    if (status.isNotBlank()) {
+        Text(
+            status, color = XdeskOverlay.contentMuted, fontSize = 11.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }
 

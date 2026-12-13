@@ -64,33 +64,49 @@ class VideoDecoder(
             StartPlan.START -> Unit
         }
         val candidates = AndroidCodecList.decoders(mime)
-        val choice = (forceCodec?.let { name -> candidates.firstOrNull { it.name == name } } ?: CodecSelector.select(candidates)) ?: return fail("Máy không có decoder cho $mime")
-        val quirk = DecoderQuirks.forCodec(choice.name)
-        val format = DecoderFormat.build(width, height, quirk, extraFormat, mime)
-        var created: MediaCodec? = null
-        return try {
-            created = MediaCodec.createByCodecName(choice.name)
-            created.setCallback(callback, handler)
-            created.configure(format, surface, null, 0)
-            created.start()
-            codec = created
-            activeKey = key
-            CodecDiagnostics.listDecoders(log)
-            CodecDiagnostics.vendorParameters(created, log)
-            codecName = choice.name
-            waitingForKeyframe = true
-            log("decoder=${choice.name} hw=${choice.isHardwareAccelerated} lowLatency=${choice.supportsLowLatency} holdsFrames=${quirk?.mayHoldFrames == true}")
-            true
-        } catch (e: MediaCodec.CodecException) {
-            releaseQuietly(created)
-            fail("Không khởi động được decoder ${choice.name}: ${DecoderLifecycle.describe(e, codecDetail(e))}")
-        } catch (e: IllegalStateException) {
-            releaseQuietly(created)
-            fail("Decoder ${choice.name} ở trạng thái sai: ${DecoderLifecycle.describe(e)}")
-        } catch (e: IllegalArgumentException) {
-            releaseQuietly(created)
-            fail("Cấu hình decoder ${choice.name} bị từ chối: ${DecoderLifecycle.describe(e)}")
+        val ordered: List<CodecCandidate> = if (forceCodec != null) {
+            listOfNotNull(candidates.firstOrNull { it.name == forceCodec })
+        } else {
+            val primary = CodecSelector.select(candidates)
+            if (primary != null) listOf(primary) + candidates.filter { it.name != primary.name } else emptyList()
         }
+        if (ordered.isEmpty()) return fail("Máy không có decoder cho $mime")
+        var lastError = "Không khởi động được decoder cho $mime"
+        for (choice in ordered) {
+            val quirk = DecoderQuirks.forCodec(choice.name)
+            val format = DecoderFormat.build(width, height, quirk, extraFormat, mime)
+            var created: MediaCodec? = null
+            try {
+                created = MediaCodec.createByCodecName(choice.name)
+                created.setCallback(callback, handler)
+                created.configure(format, surface, null, 0)
+                created.start()
+                codec = created
+                activeKey = key
+                if (!diagnosticsLogged) {
+                    diagnosticsLogged = true
+                    CodecDiagnostics.listDecoders(log)
+                }
+                CodecDiagnostics.vendorParameters(created, log)
+                codecName = choice.name
+                waitingForKeyframe = true
+                log("decoder=${choice.name} hw=${choice.isHardwareAccelerated} lowLatency=${choice.supportsLowLatency} holdsFrames=${quirk?.mayHoldFrames == true}")
+                return true
+            } catch (e: MediaCodec.CodecException) {
+                releaseQuietly(created)
+                lastError = "Không khởi động được decoder ${choice.name}: ${DecoderLifecycle.describe(e, codecDetail(e))}"
+                log("$lastError — thử decoder kế tiếp")
+            } catch (e: IllegalStateException) {
+                releaseQuietly(created)
+                lastError = "Decoder ${choice.name} ở trạng thái sai: ${DecoderLifecycle.describe(e)}"
+                log("$lastError — thử decoder kế tiếp")
+            } catch (e: IllegalArgumentException) {
+                releaseQuietly(created)
+                lastError = "Cấu hình decoder ${choice.name} bị từ chối: ${DecoderLifecycle.describe(e)}"
+                log("$lastError — thử decoder kế tiếp")
+            }
+        }
+        return fail(lastError)
     }
 
     private fun codecDetail(e: MediaCodec.CodecException): String = "diagnosticInfo=${e.diagnosticInfo}, errorCode=${e.errorCode}, recoverable=${e.isRecoverable}"
@@ -109,9 +125,16 @@ class VideoDecoder(
         handler.post { enqueue(frame) }
     }
 
-    /** Huỷ codec trên thread decode; mọi lỗi của codec đã huỷ bị bỏ qua (xem [callback]). */
+    /** Huỷ codec bất đồng bộ trên thread decode; mọi lỗi của codec đã huỷ bị bỏ qua (xem [callback]). */
     fun stop() {
         handler.post { teardown() }
+    }
+
+    /** Huỷ codec đồng bộ (chờ tối đa 500 ms) — dùng khi `surfaceDestroyed` để đảm bảo MediaCodec ngừng render trước khi Surface bị huỷ. */
+    fun stopSync() {
+        val task = FutureTask { teardown() }
+        if (!handler.post(task)) return
+        try { task.get(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS) } catch (_: Exception) { /* hết giờ hoặc đã huỷ */ }
     }
 
     private fun teardown() {
@@ -132,9 +155,9 @@ class VideoDecoder(
     }
 
     private fun enqueue(frame: AssembledFrame) {
-        if (codec == null) { pendingCount.decrementAndGet(); return }
+        if (codec == null) { pendingCount.updateAndGet { maxOf(0, it - 1) }; return }
         if (waitingForKeyframe && !frame.isKeyframe) {
-            pendingCount.decrementAndGet()
+            pendingCount.updateAndGet { maxOf(0, it - 1) }
             onNeedKeyframe()
             return
         }
@@ -144,7 +167,8 @@ class VideoDecoder(
     }
 
     private fun dropBacklog() {
-        pendingCount.addAndGet(-pending.size)
+        val dropped = pending.size
+        pendingCount.updateAndGet { maxOf(0, it - dropped) }
         pending.clear()
         waitingForKeyframe = true
         onNeedKeyframe()
@@ -155,21 +179,31 @@ class VideoDecoder(
         while (pending.isNotEmpty() && freeInputs.isNotEmpty()) {
             val index = freeInputs.removeFirst()
             val frame = pending.removeFirst()
-            pendingCount.decrementAndGet()
-            val buffer = active.getInputBuffer(index)
-            if (buffer == null || frame.data.size > buffer.capacity()) {
-                active.queueInputBuffer(index, 0, 0, 0, 0)
+            pendingCount.updateAndGet { maxOf(0, it - 1) }
+            try {
+                val buffer = active.getInputBuffer(index)
+                if (buffer == null || frame.data.size > buffer.capacity()) {
+                    active.queueInputBuffer(index, 0, 0, 0, 0)
+                    waitingForKeyframe = true
+                    onNeedKeyframe()
+                    continue
+                }
+                buffer.clear()
+                buffer.put(frame.data)
+                val ptsUs = frame.ptsMs * 1000
+                val nowNs = System.nanoTime()
+                meter.onInput(ptsUs, nowNs)
+                recorder?.record(frame, nowNs)
+                active.queueInputBuffer(index, 0, frame.data.size, ptsUs, if (frame.isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            } catch (e: MediaCodec.CodecException) {
+                log("feed codec lỗi: ${DecoderLifecycle.describe(e, codecDetail(e))}")
                 waitingForKeyframe = true
                 onNeedKeyframe()
-                continue
+                return
+            } catch (e: IllegalStateException) {
+                log("feed trạng thái sai (Surface/codec đã dừng): ${DecoderLifecycle.describe(e)}")
+                return
             }
-            buffer.clear()
-            buffer.put(frame.data)
-            val ptsUs = frame.ptsMs * 1000
-            val nowNs = System.nanoTime()
-            meter.onInput(ptsUs, nowNs)
-            recorder?.record(frame, nowNs)
-            active.queueInputBuffer(index, 0, frame.data.size, ptsUs, if (frame.isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
         }
     }
 
@@ -180,11 +214,13 @@ class VideoDecoder(
 
     private val callback = object : MediaCodec.Callback() {
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
+            if (codec !== this@VideoDecoder.codec) return
             freeInputs.addLast(index)
             feed()
         }
 
         override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+            if (codec !== this@VideoDecoder.codec) return
             try { codec.releaseOutputBuffer(index, true) } catch (e: IllegalStateException) { return }
             meter.onOutput(info.presentationTimeUs, System.nanoTime())?.let {
                 log("lag codec=${codecName} samples=${it.samples} p50=${"%.1f".format(it.p50Ms)}ms p95=${"%.1f".format(it.p95Ms)}ms max=${"%.1f".format(it.maxMs)}ms inflight=${"%.1f".format(it.avgInFlight)}/${it.maxInFlight} stuck=${it.stuckEvents}x avg=${"%.1f".format(it.avgStuckFrames)} max=${it.maxStuckFrames} lag=${"%.0f".format(it.maxStuckLagMs)}ms skipped=${it.skipped}(stuck ${it.skippedWhileStuck}) unknown=${it.unknownOutputs}")
@@ -197,6 +233,7 @@ class VideoDecoder(
         }
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+            if (codec !== this@VideoDecoder.codec) return
             val width = DecoderFormat.visibleSize(format, MediaFormat.KEY_WIDTH, "crop-left", "crop-right")
             val height = DecoderFormat.visibleSize(format, MediaFormat.KEY_HEIGHT, "crop-top", "crop-bottom")
             if (width > 0 && height > 0) onVideoSize(width, height)
@@ -207,5 +244,7 @@ class VideoDecoder(
         private const val TAG = "XdeskDecoder"
         const val MAX_PENDING = 8
         private const val START_TIMEOUT_S = 5L
+        private const val STOP_TIMEOUT_MS = 500L
+        @Volatile private var diagnosticsLogged = false
     }
 }
