@@ -13,6 +13,7 @@ final class VideoHostView: UIView {
     private let controller: TextComposerController
     private let composer: ComposerInputView
     private let cursorLayer = CAShapeLayer()
+    private let dragRingLayer = CAShapeLayer()
     private var obscuredHeight: CGFloat = 0
     private var keyboardObserver: NSObjectProtocol?
     private var hideCursorTask: Task<Void, Never>?
@@ -21,6 +22,9 @@ final class VideoHostView: UIView {
     private var zoomController: VideoZoomController?
     private let zoomState: VideoZoomState
     private let windowOverlay: WindowAdjustOverlayView
+    /// Báo kích thước thật của vùng video cho `StreamViewModel` mỗi khi UIKit layout lại (xoay máy, đổi safe area).
+    var onBoundsSizeChanged: ((CGSize) -> Void)?
+    private var lastReportedSize: CGSize = .zero
 
     /// Bản sao "Giống màn hình Mac": bật zoom/kéo và lấy kích thước Mac từ video. Tắt = về vừa khung.
     var zoomEnabled: Bool {
@@ -61,6 +65,7 @@ final class VideoHostView: UIView {
         addSubview(windowOverlay)
         addSubview(composer)
         touchView.onCursor = { [weak self] in self?.showCursor($0) }
+        touchView.onDragIndicator = { [weak self] in self?.showDragIndicator($0) }
         touchView.onSequenceEnded = { [weak self] in self?.applyPan(duration: 0.2, options: .curveEaseInOut) }
         touchView.onViewportChanged = { [weak self] in self?.viewportChanged() }
         touchView.onKeyboardRequest = { [weak controller] in
@@ -84,6 +89,10 @@ final class VideoHostView: UIView {
         touchView.frame = bounds
         windowOverlay.frame = bounds
         zoomController?.reclamp()
+        if bounds.width > 0, bounds.height > 0, bounds.size != lastReportedSize {
+            lastReportedSize = bounds.size
+            onBoundsSizeChanged?(bounds.size)
+        }
     }
 
     override func didMoveToWindow() {
@@ -167,6 +176,28 @@ final class VideoHostView: UIView {
         cursorLayer.lineWidth = 1.2
         cursorLayer.opacity = 0
         container.layer.addSublayer(cursorLayer)
+
+        let ringSize: CGFloat = 28
+        dragRingLayer.path = UIBezierPath(ovalIn: CGRect(x: -ringSize / 2, y: -ringSize / 2, width: ringSize, height: ringSize)).cgPath
+        dragRingLayer.fillColor = UIColor(red: 0.23, green: 0.51, blue: 0.96, alpha: 0.22).cgColor
+        dragRingLayer.strokeColor = UIColor(red: 0.36, green: 0.62, blue: 1.0, alpha: 0.95).cgColor
+        dragRingLayer.lineWidth = 2.0
+        dragRingLayer.opacity = 0
+        container.layer.addSublayer(dragRingLayer)
+    }
+
+    private func showDragIndicator(_ point: CGPoint?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let point {
+            dragRingLayer.position = point
+            let inverse = 1 / CGFloat(touchView.viewport.zoom)
+            dragRingLayer.setAffineTransform(CGAffineTransform(scaleX: inverse, y: inverse))
+            dragRingLayer.opacity = 1
+        } else {
+            dragRingLayer.opacity = 0
+        }
+        CATransaction.commit()
     }
 
     private func showCursor(_ point: CGPoint?) {

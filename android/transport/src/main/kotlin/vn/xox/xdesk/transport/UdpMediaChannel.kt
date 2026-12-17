@@ -4,6 +4,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.StandardSocketOptions
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
 import java.nio.channels.Selector
@@ -39,6 +40,7 @@ class UdpMediaChannel private constructor(
     private val reassembler = Reassembler()
     private val frameGate = FrameOrderGate()
     private val nackTracker = NackTracker()
+    @Volatile private var adaptiveHoldBoundMs = FrameOrderGate.HOLD_BOUND_MS
     private var heardFromHost = false
     private var lastPunchMs = 0L
     @Volatile private var closed = false
@@ -47,6 +49,12 @@ class UdpMediaChannel private constructor(
     val stats = UdpChannelStats()
 
     val localPort: Int get() = (channel?.localAddress as? InetSocketAddress)?.port ?: 0
+
+    /** Cập nhật RTT đo được để tự điều chỉnh ngưỡng chờ [FrameOrderGate] và nhịp [NackTracker] (LAN nhanh, WAN ổn định). */
+    fun updateRttMs(rttMs: Long) {
+        adaptiveHoldBoundMs = FrameOrderGate.recommendedHoldBoundMs(rttMs)
+        nackTracker.config = NackTracker.recommendedConfig(rttMs)
+    }
 
     /** Gửi gói probe để host nhận diện đối tác (đặc biệt cần ngay sau handshake MediaOverTcp). */
     fun sendProbe() = trySend(probe)
@@ -171,7 +179,7 @@ class UdpMediaChannel private constructor(
         }
         if (frameGate.isHolding) {
             val keyframes = reassembler.pending.filter { it.isKeyframe }.map { it.frameNo }.toSet()
-            publish(frameGate.poll(now, keyframes))
+            publish(frameGate.poll(now, keyframes, adaptiveHoldBoundMs))
         }
         val poll = nackTracker.poll(reassembler, now)
         if (poll.nacks.isNotEmpty()) trySend(MediaPacket.nack(streamId, poll.nacks))
@@ -204,6 +212,7 @@ class UdpMediaChannel private constructor(
         const val POLL_INTERVAL_MS = 10L
         const val LINK_TIMEOUT_MS = LinkHealth.LINK_TIMEOUT_MS
         private const val MAX_DATAGRAM = 2048
+        private const val SOCKET_RCVBUF_BYTES = 2 * 1024 * 1024
 
         fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
@@ -219,7 +228,11 @@ class UdpMediaChannel private constructor(
             nowMs: () -> Long = ::monotonicMs,
         ): UdpMediaChannel {
             val channel = try {
-                DatagramChannel.open().apply { connect(InetSocketAddress(host, port)); configureBlocking(false) }
+                DatagramChannel.open().apply {
+                    try { setOption(StandardSocketOptions.SO_RCVBUF, SOCKET_RCVBUF_BYTES) } catch (_: Exception) { /* best-effort */ }
+                    connect(InetSocketAddress(host, port))
+                    configureBlocking(false)
+                }
             } catch (e: IOException) {
                 transportError(TransportErrorCode.CONNECTION_FAILED, e.message, e)
             }

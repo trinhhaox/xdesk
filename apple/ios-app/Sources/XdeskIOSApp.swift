@@ -15,17 +15,24 @@ struct XdeskIOSApp: App {
             .preferredColorScheme((AppearanceSetting(rawValue: appearanceRaw) ?? .dark).colorScheme)
             .onChange(of: model.session.state) { _, state in
                 UIApplication.shared.isIdleTimerDisabled = state == .streaming || state == .connecting
+                if state == .streaming {
+                    model.ensureDisplayConfigSynced()
+                }
                 model.failIfNeeded()
             }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background:
+                    model.setSceneActive(false)
                     model.stopUsbListener()
                     Task { await model.enterBackground() }
+                case .inactive:
+                    model.setSceneActive(false)
                 case .active:
+                    model.setSceneActive(true)
                     model.startUsbListener()
                     Task { await model.enterForeground() }
-                default: break
+                @unknown default: break
                 }
             }
             .task { model.startUsbListener() }

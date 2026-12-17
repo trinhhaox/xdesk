@@ -21,6 +21,16 @@ public struct NackTracker: Sendable {
 
     public init(config: Config = Config()) { self.config = config }
 
+    /// Cấu hình NACK thích ứng theo RTT đo được: LAN phản ứng nhanh (~8 ms), mạng xa giãn nhịp tránh gửi trùng.
+    public static func recommendedConfig(rttMs: Int) -> Config {
+        let clampedRtt = max(0, rttMs)
+        var c = Config()
+        c.nackDelayMs = min(25, max(8, clampedRtt / 2))
+        c.retryIntervalMs = min(60, max(16, clampedRtt + 10))
+        c.giveUpMs = min(500, max(150, clampedRtt * 4 + 100))
+        return c
+    }
+
     public mutating func poll(_ reassembler: inout Reassembler, nowMs: Int) -> Poll {
         var candidates: [(frameNo: UInt32, firstSeenMs: Int, missing: [UInt16])] = []
         for frameNo in reassembler.gaps {

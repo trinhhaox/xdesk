@@ -78,4 +78,10 @@ import Testing
         let keyJump = gate.push(frame(UInt32.max - 5, key: true), nowMs: 100)
         #expect(keyJump.frames.map(\.frameNo) == [UInt32.max - 5])
     }
+
+    @Test func recommendedHoldBoundAdaptsToRtt() {
+        #expect(FrameOrderGate.recommendedHoldBoundMs(rttMs: 2) == FrameOrderGate.minHoldBoundMs)
+        #expect(FrameOrderGate.recommendedHoldBoundMs(rttMs: 40) == 60)
+        #expect(FrameOrderGate.recommendedHoldBoundMs(rttMs: 200) == FrameOrderGate.maxHoldBoundMs)
+    }
 }

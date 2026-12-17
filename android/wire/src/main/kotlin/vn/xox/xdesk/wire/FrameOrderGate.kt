@@ -59,11 +59,11 @@ class FrameOrderGate(firstFrameNo: Long = 0) {
     }
 
     /** Gọi định kỳ: hết hạn chờ → bỏ frame thiếu. `pendingKeyframes` = frame đang ghép dở đã biết là keyframe. */
-    fun poll(nowMs: Long, pendingKeyframes: Set<Long>): Output {
+    fun poll(nowMs: Long, pendingKeyframes: Set<Long>, holdBoundMs: Long = HOLD_BOUND_MS): Output {
         val out = Builder()
         while (true) {
             val oldest = held.values.minOfOrNull { it.arrivedMs } ?: break
-            if (nowMs - oldest < HOLD_BOUND_MS) break
+            if (nowMs - oldest < holdBoundMs) break
             giveUp(out, pendingKeyframes)
         }
         return out.build()
@@ -99,9 +99,16 @@ class FrameOrderGate(firstFrameNo: Long = 0) {
     }
 
     companion object {
-        /** Thời gian giữ frame đã đủ để chờ frame đứng trước (≈ 1 RTT; NACK lần đầu sau 20 ms). */
+        /** Thời gian giữ frame mặc định khi chưa đo được RTT. */
         const val HOLD_BOUND_MS = 50L
+        /** Sàn thời gian giữ khi mạng LAN (RTT rất thấp) để không bị khựng lâu khi mất gói. */
+        const val MIN_HOLD_BOUND_MS = 25L
+        /** Trần thời gian giữ khi mạng RTT cao (Tailscale/4G) để NACK kịp về trước khi bỏ frame. */
+        const val MAX_HOLD_BOUND_MS = 120L
         /** Số frame đang giữ tối đa; vượt → coi như hết hạn ngay. */
         const val MAX_HELD = 32
+
+        fun recommendedHoldBoundMs(rttMs: Long): Long =
+            (maxOf(0L, rttMs) + 20L).coerceIn(MIN_HOLD_BOUND_MS, MAX_HOLD_BOUND_MS)
     }
 }

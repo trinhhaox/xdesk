@@ -65,8 +65,21 @@ public final class VideoEncoder: @unchecked Sendable {
         try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, (s.fps * s.keyframeIntervalSeconds) as CFNumber)
         try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, s.keyframeIntervalSeconds as CFNumber)
         try set(kVTCompressionPropertyKey_ProfileLevel, s.codec == .h264 ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
+        setOptionalColorMetadata()
+        setOptional(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse)
         try setSingleReferenceBuffer()
         try setBitrate(kbps: s.bitrateKbps)
+    }
+
+    /// Gắn VUI màu Rec.709 (khớp SCStream sRGB/ITU_R_709_2) để decoder Apple/Android hiển thị đúng màu và độ tương phản chữ.
+    private func setOptionalColorMetadata() {
+        setOptional(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
+        setOptional(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2)
+        setOptional(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+    }
+
+    private func setOptional(_ key: CFString, _ value: CFTypeRef) {
+        _ = VTSessionSetProperty(session, key: key, value: value)
     }
 
     /// Low-latency rate control đã mặc định không trễ khung và từ chối thuộc tính này (`kVTPropertyNotSupportedErr`).
@@ -93,10 +106,10 @@ public final class VideoEncoder: @unchecked Sendable {
         guard status == noErr else { throw MediaError.propertyRejected(name: key as String, status: status) }
     }
 
-    /// Đổi bitrate trung bình lúc chạy (ABR) và đặt trần đỉnh (DataRateLimits 1.5×/1s) để tránh keyframe burst gây mất gói UDP.
+    /// Đổi bitrate trung bình lúc chạy (ABR) và đặt trần đỉnh (DataRateLimits 2.0×/1s) để keyframe độ phân giải cao sắc nét mà vẫn kiểm soát burst UDP.
     public func setBitrate(kbps: Int) throws {
         try set(kVTCompressionPropertyKey_AverageBitRate, (kbps * 1000) as CFNumber)
-        let peakBytesPerSec = max(125_000, kbps * 1000 / 8 * 3 / 2)
+        let peakBytesPerSec = max(125_000, kbps * 1000 / 8 * 2)
         let limits: [CFNumber] = [peakBytesPerSec as CFNumber, 1.0 as CFNumber]
         _ = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
     }
@@ -164,8 +177,16 @@ public final class VideoEncoder: @unchecked Sendable {
         let notSync = (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]])?
             .first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false
         let (sets, lengthSize) = try ParameterSets.extract(from: fd, codec: codec)
-                var data = notSync ? [] : AnnexB.fromParameterSets(sets)
-        data += try AnnexB.fromAVCC(avcc, lengthSize: lengthSize)
+        let paramBytes = notSync ? 0 : sets.reduce(0) { $0 + AnnexB.startCode.count + $1.count }
+        var data: [UInt8] = []
+        data.reserveCapacity(paramBytes + avcc.count + 16)
+        if !notSync {
+            for set in sets {
+                data.append(contentsOf: AnnexB.startCode)
+                data.append(contentsOf: set)
+            }
+        }
+        try AnnexB.appendAVCC(avcc, lengthSize: lengthSize, to: &data)
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         return EncodedFrame(data: data, isKeyframe: !notSync, ptsMs: UInt32(clamping: Int64(pts.seconds * 1000)))
     }

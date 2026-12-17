@@ -347,7 +347,12 @@ class ViewerSession(
             )
         }
         val reader = ControlReader(
-            conn, { metrics.updateClock(ClockSample(it, ClockSync.wallClockMs())) }, { channel?.handleResync(it) },
+            conn,
+            {
+                metrics.updateClock(ClockSample(it, ClockSync.wallClockMs()))
+                metrics.rttMs?.let { rtt -> channel?.updateRttMs(rtt) }
+            },
+            { channel?.handleResync(it) },
             { approvals.receive(it, hostNowMs()) }, { agentHelps.receive(it) }, { connectedHostId?.let(trust.knownHosts::remove) }, ::fail,
             onDisplayReady = { id, _ -> finishReconfigure(id, true) },
             onMediaOverTcp = { channel?.ingest(it) },
@@ -501,6 +506,6 @@ class ViewerSession(
 
     companion object {
         const val KEYFRAME_REQUEST_MIN_GAP_MS = 500L
-        const val RECONFIGURE_TIMEOUT_MS = 5_000L
+        const val RECONFIGURE_TIMEOUT_MS = 10_000L
     }
 }

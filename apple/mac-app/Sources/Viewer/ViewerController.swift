@@ -137,7 +137,7 @@ final class ViewerController {
 
     private func displayConfig() -> DisplayConfig {
         options.retina
-            ? DisplayConfig(w: 3840, h: 2400, scale: 2, fps: 60, codec: .h264)
-            : DisplayConfig(w: 1920, h: 1200, scale: 1, fps: 60, codec: .h264)
+            ? DisplayConfig(w: 3840, h: 2400, scale: 2, fps: 60, codec: .hevc)
+            : DisplayConfig(w: 1920, h: 1200, scale: 1, fps: 60, codec: .hevc)
     }
 }

@@ -5,15 +5,17 @@
 /// sau đó bị loại tới khi có keyframe mới. Thời gian do người gọi truyền (`nowMs`); chi phí theo số frame đang giữ
 /// chứ không theo khoảng cách `frameNo`.
 public struct FrameOrderGate: Sendable {
-    /// Thời gian giữ frame mặc định để chờ frame đứng trước (≈ 1 RTT; NACK lần đầu sau 20 ms).
+    /// Thời gian giữ frame mặc định khi chưa đo được RTT.
     public static let holdBoundMs = 50
+    /// Sàn thời gian giữ khi mạng LAN (RTT rất thấp) để không bị khựng lâu khi mất gói.
+    public static let minHoldBoundMs = 25
     /// Trần thời gian giữ khi mạng RTT cao (Tailscale/4G) để NACK kịp về trước khi bỏ frame.
     public static let maxHoldBoundMs = 120
     /// Số frame đang giữ tối đa; vượt → coi như hết hạn ngay.
     public static let maxHeld = 32
 
     public static func recommendedHoldBoundMs(rttMs: Int) -> Int {
-        min(maxHoldBoundMs, max(holdBoundMs, rttMs + 25))
+        min(maxHoldBoundMs, max(minHoldBoundMs, max(0, rttMs) + 20))
     }
 
     public struct Output: Sendable, Equatable {

@@ -14,20 +14,51 @@ public struct FrameAssembler: Sendable {
     public init(codec: VideoCodec) { self.codec = codec }
 
     public func parse(annexB: [UInt8]) throws -> ParsedAccessUnit {
-        let nals = AnnexB.splitNALUnits(annexB)
-        guard !nals.isEmpty else { throw MediaError.malformedNAL("no start code") }
-        let sets = nals.filter { AnnexB.isParameterSet($0, codec: codec) }
-        let slices = nals.filter { !AnnexB.isParameterSet($0, codec: codec) }
-        guard !slices.isEmpty else { throw MediaError.malformedNAL("no slice NAL") }
-        return ParsedAccessUnit(
-            avcc: AnnexB.toAVCC(slices), parameterSets: sets, containsKeyframe: slices.contains(where: isKeyframeSlice)
-        )
+        let ranges = AnnexB.nalUnitRanges(in: annexB)
+        guard !ranges.isEmpty else { throw MediaError.malformedNAL("no start code") }
+        var sets: [[UInt8]] = []
+        var sliceRanges: [Range<Int>] = []
+        sliceRanges.reserveCapacity(ranges.count)
+        var avccBytes = 0
+        var hasKeyframe = false
+        for range in ranges {
+            let first = annexB[range.lowerBound]
+            if isParameterSetByte(first) {
+                sets.append(Array(annexB[range]))
+            } else {
+                sliceRanges.append(range)
+                avccBytes += 4 + range.count
+                if !hasKeyframe, isKeyframeByte(first) { hasKeyframe = true }
+            }
+        }
+        guard !sliceRanges.isEmpty else { throw MediaError.malformedNAL("no slice NAL") }
+        var avcc: [UInt8] = []
+        avcc.reserveCapacity(avccBytes)
+        for range in sliceRanges {
+            let n = UInt32(range.count)
+            avcc.append(UInt8(n >> 24))
+            avcc.append(UInt8((n >> 16) & 0xFF))
+            avcc.append(UInt8((n >> 8) & 0xFF))
+            avcc.append(UInt8(n & 0xFF))
+            avcc.append(contentsOf: annexB[range])
+        }
+        return ParsedAccessUnit(avcc: avcc, parameterSets: sets, containsKeyframe: hasKeyframe)
     }
 
-    private func isKeyframeSlice(_ nal: [UInt8]) -> Bool {
-        guard let first = nal.first else { return false }
+    private func isParameterSetByte(_ first: UInt8) -> Bool {
         switch codec {
-        case .h264: return first & 0x1F == 5
+        case .h264:
+            let t = first & 0x1F
+            return t == 7 || t == 8
+        case .hevc:
+            let t = (first >> 1) & 0x3F
+            return t == 32 || t == 33 || t == 34
+        }
+    }
+
+    private func isKeyframeByte(_ first: UInt8) -> Bool {
+        switch codec {
+        case .h264: return (first & 0x1F) == 5
         case .hevc: return (16...21).contains((first >> 1) & 0x3F)
         }
     }

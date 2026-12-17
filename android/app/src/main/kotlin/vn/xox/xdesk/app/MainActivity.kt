@@ -105,10 +105,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        controller.onForeground()
         if (controller.screen != Screen.STREAM) browser.start()
     }
 
     override fun onStop() {
+        controller.onBackground()
         browser.stop()
         super.onStop()
     }

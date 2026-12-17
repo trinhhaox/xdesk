@@ -1,4 +1,5 @@
 import Testing
+import XdeskWire
 @testable import XdeskMedia
 
 @Suite struct BitrateControllerTests {
@@ -8,13 +9,13 @@ import Testing
         #expect(c.kbps == 10_000)
     }
 
-    @Test func increasesFivePercentAfterTwoStableSeconds() {
+    @Test func increasesTwelvePercentAfterStableWindow() {
         var c = BitrateController(initialKbps: 10_000)
         _ = c.update(lossPermille: 0, rttMs: 2, nowMs: 0)
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 1_500) == nil)
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 2_000) == 10_500)
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 3_000) == nil)   // cửa sổ mới 2 s
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 4_000) == 11_025)
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 1_000) == nil)
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 1_500) == 11_200)
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 2_500) == nil)   // cửa sổ mới 1.5 s
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 3_000) == 12_544)
     }
 
     @Test func lossAboveTwoPercentCutsByTwentyPercent() {
@@ -43,20 +44,31 @@ import Testing
         #expect(low.update(lossPermille: 500, rttMs: 2, nowMs: 500) == nil)
         #expect(low.kbps == 2_000)
 
-        var high = BitrateController(initialKbps: 39_900)
+        var high = BitrateController(initialKbps: 49_900)
         _ = high.update(lossPermille: 0, rttMs: 2, nowMs: 0)
-        #expect(high.update(lossPermille: 0, rttMs: 2, nowMs: 2_000) == 40_000)
-        #expect(high.update(lossPermille: 0, rttMs: 2, nowMs: 4_000) == nil)
+        #expect(high.update(lossPermille: 0, rttMs: 2, nowMs: 1_500) == 50_000)
+        #expect(high.update(lossPermille: 0, rttMs: 2, nowMs: 3_000) == nil)
         #expect(BitrateController(initialKbps: 1).kbps == 2_000)
-        #expect(BitrateController(initialKbps: 999_999).kbps == 40_000)
+        #expect(BitrateController(initialKbps: 999_999).kbps == 50_000)
     }
 
     @Test func congestionResetsStableWindow() {
         var c = BitrateController(initialKbps: 10_000)
         _ = c.update(lossPermille: 0, rttMs: 2, nowMs: 0)
-        _ = c.update(lossPermille: 100, rttMs: 2, nowMs: 1_900)               // giảm → 8000
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 2_500) == nil)     // mới 600 ms từ lần giảm
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 3_900) == 8_400)
+        _ = c.update(lossPermille: 100, rttMs: 2, nowMs: 1_400)               // giảm → 8000
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 2_000) == nil)     // mới 600 ms từ lần giảm
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 2_900) == 8_960)
+    }
+
+    @Test func recommendedInitialBitrateScalesWithResolutionFpsAndCodec() {
+        let fhdHevc = BitrateController.recommendedInitialKbps(width: 1920, height: 1080, fps: 60, codec: .hevc)
+        let fhdH264 = BitrateController.recommendedInitialKbps(width: 1920, height: 1080, fps: 60, codec: .h264)
+        let qhd60Hevc = BitrateController.recommendedInitialKbps(width: 2560, height: 1600, fps: 60, codec: .hevc)
+        let qhd120Hevc = BitrateController.recommendedInitialKbps(width: 2560, height: 1600, fps: 120, codec: .hevc)
+        #expect(fhdHevc < fhdH264)
+        #expect(qhd60Hevc > fhdHevc)
+        #expect(qhd120Hevc > qhd60Hevc)
+        #expect(qhd120Hevc <= 40_000)
     }
 }
 
@@ -70,30 +82,30 @@ import Testing
     @Test func highRttNeverClimbsAboveCeiling() {
         var c = BitrateController(initialKbps: 14_900)
         _ = c.update(lossPermille: 0, rttMs: 25, nowMs: 0)
-        #expect(c.update(lossPermille: 0, rttMs: 25, nowMs: 2_000) == 15_000)
-        #expect(c.update(lossPermille: 0, rttMs: 25, nowMs: 4_000) == nil)
+        #expect(c.update(lossPermille: 0, rttMs: 25, nowMs: 1_500) == 15_000)
+        #expect(c.update(lossPermille: 0, rttMs: 25, nowMs: 3_000) == nil)
         #expect(c.kbps == 15_000)
     }
 
     @Test func lowRttKeepsLanCeiling() {
         var c = BitrateController(initialKbps: 30_000)
         #expect(c.update(lossPermille: 0, rttMs: 20, nowMs: 0) == nil)       // đúng 20 ms chưa vượt ngưỡng
-        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 2_000) == 31_500)
+        #expect(c.update(lossPermille: 0, rttMs: 2, nowMs: 1_500) == 33_600)
     }
 }
 
 @Suite struct BitrateRelayCeilingTests {
     @Test func relayRttClampsToRelayCeiling() {
         var c = BitrateController(initialKbps: 10_000)
-        #expect(c.update(lossPermille: 0, rttMs: 150, nowMs: 0) == 5_000)
-        #expect(c.update(lossPermille: 0, rttMs: 150, nowMs: 2_000) == nil)
-        #expect(c.kbps == 5_000)
+        #expect(c.update(lossPermille: 0, rttMs: 150, nowMs: 0) == 6_000)
+        #expect(c.update(lossPermille: 0, rttMs: 150, nowMs: 1_500) == nil)
+        #expect(c.kbps == 6_000)
     }
 
     @Test func tailscaleDirectKeepsHighRttCeiling() {
         let c = BitrateController(initialKbps: 10_000)
         #expect(c.ceilingKbps(rttMs: 50) == 15_000)
-        #expect(c.ceilingKbps(rttMs: 81) == 5_000)
-        #expect(c.ceilingKbps(rttMs: 3) == 40_000)
+        #expect(c.ceilingKbps(rttMs: 81) == 6_000)
+        #expect(c.ceilingKbps(rttMs: 3) == 50_000)
     }
 }

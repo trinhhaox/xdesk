@@ -15,6 +15,7 @@ actor HostInputService {
     private let guardian: StuckInputGuard
     private let isTrusted: @Sendable () -> Bool
     private let onSecureInput: @Sendable (Bool) -> Void
+    private let onDragStateChanged: @Sendable (Bool) -> Void
     private let log = Logger(subsystem: "vn.xox.xdesk", category: "host-input")
     private var receiver = InputReceiver()
     private var limiter = InputRateLimiter()
@@ -25,7 +26,8 @@ actor HostInputService {
     init(
         streamId: UInt16, mapper: CoordinateMapper, injector: any EventInjecting = CGEventInjector(),
         isTrusted: @escaping @Sendable () -> Bool = { AccessibilityPermission.isGranted },
-        onSecureInput: @escaping @Sendable (Bool) -> Void = { _ in }
+        onSecureInput: @escaping @Sendable (Bool) -> Void = { _ in },
+        onDragStateChanged: @escaping @Sendable (Bool) -> Void = { _ in }
     ) {
         self.streamId = streamId
         self.mapper = mapper
@@ -33,6 +35,7 @@ actor HostInputService {
         self.guardian = StuckInputGuard(injector: injector)
         self.isTrusted = isTrusted
         self.onSecureInput = onSecureInput
+        self.onDragStateChanged = onDragStateChanged
     }
 
     func start() {
@@ -55,6 +58,7 @@ actor HostInputService {
         watchdog?.cancel()
         watchdog = nil
         guardian.releaseAll()
+        onDragStateChanged(false)
     }
 
     /// Xử lý một gói media; trả input-ack khi gói có sự kiện cần tin cậy.
@@ -89,7 +93,10 @@ actor HostInputService {
     // MARK: Tiêm
 
     private func tickWatchdog() {
-        if guardian.tick(nowMs: Self.uptimeMs) { log.notice("không nhận input khi đang giữ nút/phím: đã nhả") }
+        if guardian.tick(nowMs: Self.uptimeMs) {
+            onDragStateChanged(false)
+            log.notice("không nhận input khi đang giữ nút/phím: đã nhả")
+        }
     }
 
     private func apply(_ event: InputEvent) {
@@ -102,11 +109,13 @@ actor HostInputService {
         case .down:
             let point = mapper.point(x: event.x, y: event.y), button = MouseButton(wire: event.button)
             guardian.buttonDown(button, at: point)
+            if button == .left { onDragStateChanged(true) }
             injector.mouseButton(button, down: true, at: point, clickCount: Int(event.dx), flags: flags)
         case .up:
             let point = mapper.point(x: event.x, y: event.y), button = MouseButton(wire: event.button)
             guard guardian.buttonUp(button, at: point) else { return }
             injector.mouseButton(button, down: false, at: point, clickCount: Int(event.dx), flags: flags)
+            if button == .left { onDragStateChanged(false) }
         case .scroll:
             guard event.dx != 0 || event.dy != 0 else { return }
             injector.scroll(dx: Self.clampedPixels(event.dx), dy: Self.clampedPixels(event.dy), flags: flags)

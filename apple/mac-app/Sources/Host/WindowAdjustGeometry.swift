@@ -46,11 +46,20 @@ enum WindowAdjustGeometry {
             height: min(max(size.height, min(minSize.height, visible.height)), visible.height))
     }
 
-    /// Dời `frame` cho nằm trọn trong `visible` (giữ nguyên cỡ; cửa sổ lớn hơn vùng hiển thị thì dính cạnh trên-trái).
+    /// Dời `frame` cho nằm trong `visible`: cửa sổ nhỏ hơn màn hình thì nằm trọn bên trong;
+    /// cửa sổ quá khổ (lớn hơn màn hình điện thoại) thì cho phép kéo tự do từ mép trái tới mép phải để xem phần bị khuất.
     static func clampedOrigin(_ frame: CGRect, in visible: CGRect) -> CGRect {
         var result = frame
-        result.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
-        result.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
+        if frame.width <= visible.width {
+            result.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
+        } else {
+            result.origin.x = max(visible.maxX - frame.width, min(frame.minX, visible.minX))
+        }
+        if frame.height <= visible.height {
+            result.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
+        } else {
+            result.origin.y = max(visible.maxY - frame.height, min(frame.minY, visible.minY))
+        }
         return result
     }
 

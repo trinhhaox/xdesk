@@ -56,16 +56,21 @@ public struct DisplayConfig: Codable, Sendable, Equatable {
     public var videoPaused: Bool?
     /// Vắng mặt = màn hình mặc định; đặt để chọn một màn hình vật lý cụ thể khi Mac có ≥ 2 màn hình.
     public var displayId: UInt32?
+    /// Vắng mặt = `true` (hiện con trỏ Mac trong luồng video); `false` khi viewer ở chế độ Chạm trực tiếp.
+    public var showCursor: Bool?
     public init(
         w: UInt32, h: UInt32, scale: Double, fps: UInt32, codec: VideoCodec,
-        mode: ScreenMode? = nil, mirrorFit: MirrorFit? = nil, videoPaused: Bool? = nil, displayId: UInt32? = nil
+        mode: ScreenMode? = nil, mirrorFit: MirrorFit? = nil, videoPaused: Bool? = nil, displayId: UInt32? = nil,
+        showCursor: Bool? = nil
     ) {
         self.w = w; self.h = h; self.scale = scale; self.fps = fps; self.codec = codec
         self.mode = mode; self.mirrorFit = mirrorFit; self.videoPaused = videoPaused; self.displayId = displayId
+        self.showCursor = showCursor
     }
 
     public var screenMode: ScreenMode { mode ?? .extend }
     public var fit: MirrorFit { mirrorFit ?? .fitDevice }
+    public var showsCursor: Bool { showCursor ?? true }
     /// Chỉ `mirror + native` mới giữ nguyên màn hình Mac và stream màn hình chính.
     public var isNativeMirror: Bool { screenMode == .mirror && fit == .native }
 }

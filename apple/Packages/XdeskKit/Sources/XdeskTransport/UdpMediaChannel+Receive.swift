@@ -108,7 +108,7 @@ extension UdpMediaChannel {
         }
         if frameGate.isHolding {
             let keyframes = Set(reassembler.pending.filter(\.isKeyframe).map(\.frameNo))
-            publish(frameGate.poll(nowMs: now, pendingKeyframes: keyframes))
+            publish(frameGate.poll(nowMs: now, pendingKeyframes: keyframes, holdBoundMs: adaptiveHoldBoundMs))
         }
         let poll = nackTracker.poll(&reassembler, nowMs: now)
         if !poll.nacks.isEmpty, let nack = try? MediaPacket.nack(streamId: streamId, entries: poll.nacks) {

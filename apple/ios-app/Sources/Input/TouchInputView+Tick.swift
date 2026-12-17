@@ -29,6 +29,9 @@ extension TouchInputView {
         session.sendInput(events)
         // Rung nhẹ khi nhấn giữ đủ lâu: báo người dùng có thể kéo thả, hoặc nhả ra để click phải.
         if !wasHolding, current.isHolding { Haptics.light() }
+        onDragIndicator?(current.directDragPoint.flatMap { p in
+            mapper().map { m in CGPoint(x: CGFloat(m.originX + p.x * m.width), y: CGFloat(m.originY + p.y * m.height)) }
+        })
         updateTimer()
     }
 

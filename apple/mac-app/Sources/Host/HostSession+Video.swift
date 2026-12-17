@@ -59,10 +59,15 @@ extension HostSession {
         let audioSink = audio.map { streamer in { @Sendable (samples: [Int16], captureMs: Double, nowMs: Double) in streamer.ingest(samples: samples, captureMs: captureMs, nowMs: nowMs) } }
         videoGeneration += 1
         let generation = videoGeneration
+        let recommendedKbps = BitrateController.recommendedInitialKbps(
+            width: width, height: height, fps: Int(config.fps), codec: config.codec
+        )
+        let maxKbps = (connection.isUsbTunnel || isMediaOverTcp) ? 60_000 : 50_000
+        bitrate.reset(toKbps: recommendedKbps, maxKbps: maxKbps)
         let settings = EncoderSettings(width: width, height: height, fps: Int(config.fps), bitrateKbps: bitrate.kbps, codec: config.codec)
         let next = try HostPipeline(
             displayID: acquired.displayID, settings: settings, origin: pipelineOrigin,
-            initiallyPaused: paused, audioSink: audioSink
+            initiallyPaused: paused, showsCursor: config.showsCursor, audioSink: audioSink
         ) { [weak self] error in
             Task { await self?.pipelineStopped(error, generation: generation) }
         }

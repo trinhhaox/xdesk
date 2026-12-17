@@ -42,8 +42,8 @@ class GestureInterpreterTest {
     @Test
     fun longPressThenReleaseIsRightClick() {
         touch(1, BEGAN, 0.2f, 0.3f, 0)
-        assertTrue(g.tick(499).isEmpty())
-        assertEquals(listOf(InputKind.MOVE to 0), kinds(g.tick(500)), "giữ đủ lâu: con trỏ tới ngón tay, chưa click")
+        assertTrue(g.tick(349).isEmpty())
+        assertEquals(listOf(InputKind.MOVE to 0), kinds(g.tick(350)), "giữ đủ lâu: con trỏ tới ngón tay, chưa click")
         assertTrue(g.tick(900).isEmpty())
         val events = touch(1, ENDED, 0.2f, 0.3f, 1000)
         assertEquals(listOf(InputKind.DOWN to InputButton.RIGHT, InputKind.UP to InputButton.RIGHT), kinds(events))

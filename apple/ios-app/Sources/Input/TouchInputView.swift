@@ -25,7 +25,14 @@ final class TouchInputView: UIView {
     var hostPoints = CGSize(width: 1, height: 1) { didSet { if oldValue != hostPoints { engineStale = true } } }
     /// `display.config.scale`: kích thước video (px) ÷ scale = hệ toạ độ của `window.pick`/`window.adjust`.
     var configScale = 1.0
-    var pointer = PointerSettings() { didSet { if oldValue != pointer { engineStale = true } } }
+    var pointer = PointerSettings() {
+        didSet {
+            if oldValue != pointer {
+                engineStale = true
+                if pointer.mode == .direct { onCursor?(nil) }
+            }
+        }
+    }
     /// Bản sao "Giống màn hình Mac": kích thước Mac lấy từ video (không phải từ cấu hình) và video có thể zoom/kéo.
     var nativeMac = false { didSet { if oldValue != nativeMac { engineStale = true } } }
     /// Zoom/kéo hiện tại; chạm được đổi ngược về toạ độ video chưa zoom trước khi vào `VideoContentMapper`.
@@ -36,6 +43,8 @@ final class TouchInputView: UIView {
     var keyboardActive = false
     /// Vị trí con trỏ cục bộ (toạ độ view chưa dịch) ở chế độ trackpad.
     var onCursor: ((CGPoint?) -> Void)?
+    /// Vị trí vòng tròn chỉ báo đang giữ/kéo (toạ độ view chưa dịch) ở chế độ chạm trực tiếp.
+    var onDragIndicator: ((CGPoint?) -> Void)?
     /// Viewport đổi do con trỏ trackpad chạy ra mép: view cha cập nhật transform.
     var onViewportChanged: (() -> Void)?
     /// Vừa nhả ngón cuối: nơi người dùng chạm đã đổi, tính lại độ dịch.
@@ -131,6 +140,7 @@ final class TouchInputView: UIView {
             revealCursor(cursor)
             onCursor?(viewPoint(cursor))
         }
+        onDragIndicator?(current.directDragPoint.flatMap(viewPoint))
     }
 
     func mapper() -> VideoContentMapper? {

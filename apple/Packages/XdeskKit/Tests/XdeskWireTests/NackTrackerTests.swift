@@ -55,4 +55,16 @@ import Testing
         try partial(0, length: 1192 * 2, keep: [1], into: &r, nowMs: 0)
         #expect(t.poll(&r, nowMs: 0).nacks == [NackEntry(frameNo: 0, fragIdx: 0)])
     }
+
+    @Test func recommendedConfigAdaptsToRtt() {
+        let lan = NackTracker.recommendedConfig(rttMs: 2)
+        #expect(lan.nackDelayMs == 8)
+        #expect(lan.retryIntervalMs == 16)
+        #expect(lan.giveUpMs == 150)
+
+        let wan = NackTracker.recommendedConfig(rttMs: 60)
+        #expect(wan.nackDelayMs == 25)
+        #expect(wan.retryIntervalMs == 60)
+        #expect(wan.giveUpMs == 340)
+    }
 }

@@ -86,9 +86,14 @@ public struct Reassembler: Sendable {
             pendingBytes -= partial.bytes
             markFinished(h.frameNo)
             enforceLimits()
+            var assembled: [UInt8] = []
+            assembled.reserveCapacity(partial.bytes)
+            for part in partial.parts {
+                if let bytes = part { assembled.append(contentsOf: bytes) }
+            }
             return AssembledFrame(
                 streamId: h.streamId, frameNo: h.frameNo, ptsMs: partial.ptsMs, isKeyframe: partial.isKeyframe,
-                data: partial.parts.flatMap { $0 ?? [] }
+                data: assembled
             )
         }
         partials[h.frameNo] = partial

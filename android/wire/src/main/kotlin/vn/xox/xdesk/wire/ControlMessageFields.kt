@@ -19,6 +19,7 @@ internal object ControlMessageFields {
         m.mirrorFit?.let { f["mirrorFit"] = str(it.wire) }
         m.videoPaused?.let { f["videoPaused"] = JsonBool(it) }
         m.displayId?.let { f["displayId"] = num(it) }
+        m.showCursor?.let { f["showCursor"] = JsonBool(it) }
     }
 
     private fun readDisplayConfig(r: FieldReader) = ControlMessage.DisplayConfig(
@@ -28,6 +29,7 @@ internal object ControlMessageFields {
         r.optEnum("mirrorFit", MirrorFit.entries.toTypedArray()) { it.wire },
         r.optBool("videoPaused"),
         r.optU32("displayId"),
+        r.optBool("showCursor"),
     )
 
     fun write(m: ControlMessage, f: MutableMap<String, JsonValue>) {

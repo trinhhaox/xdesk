@@ -64,6 +64,10 @@ class ViewerController(
     internal val viewport = ViewportTracker(main)
     private var reconnectRunnable: Runnable? = null
     private var clipboardNoticeClear: Runnable? = null
+    private var inBackground = false
+    private var resumeOnForeground = false
+    /** Hiện con trỏ chuột Mac trong luồng video (ẩn khi ở chế độ Chạm trực tiếp). */
+    private var showCursor: Boolean = PointerSettingsStore(container.appContext).settings.mode != vn.xox.xdesk.app.input.PointerMode.DIRECT
 
     var screen by mutableStateOf(Screen.HOSTS)
     var hosts by mutableStateOf<List<DiscoveredHost>>(emptyList())
@@ -221,6 +225,7 @@ class ViewerController(
         )?.copy(
             videoPaused = if (activeWorkMode.isControlMode) true else null,
             displayId = if (activeScreenMode == ScreenMode.MIRROR) selectedDisplayId else null,
+            showCursor = if (showCursor) null else false,
         ) ?: return null
         return Triple(w, h, config)
     }
@@ -251,6 +256,19 @@ class ViewerController(
                 clipboardAvailable = false; audioAvailable = false
             }
             is ViewerState.Failed -> {
+                if (inBackground && screen == Screen.STREAM && sasPrompt == null && !lastIsPairing &&
+                    state.code in TRANSIENT_RECONNECT_CODES
+                ) {
+                    // App đang chạy nền hoặc có cuộc gọi đến: không đá ra danh sách host và không đốt hết số lần thử;
+                    // giữ màn stream ở trạng thái chờ và tự kết nối lại ngay khi quay về foreground.
+                    cancelPendingReconnect()
+                    resumeOnForeground = true
+                    reconnectAttempt = 0
+                    connecting = true
+                    streaming = false
+                    decoder.stop()
+                    return
+                }
                 if (screen == Screen.STREAM && sasPrompt == null && !lastIsPairing &&
                     state.code in TRANSIENT_RECONNECT_CODES && reconnectAttempt < RECONNECT_DELAYS_MS.size
                 ) {
@@ -316,6 +334,36 @@ class ViewerController(
         reconnectRunnable = null
     }
 
+    /** Cập nhật chế độ con trỏ (ẩn con trỏ Mac trong luồng video khi ở chế độ Chạm trực tiếp). */
+    fun setDirectPointerMode(direct: Boolean) {
+        val nextShowCursor = !direct
+        if (showCursor == nextShowCursor) return
+        showCursor = nextShowCursor
+        if (!streaming || isControlMode) return
+        val target = session?.connectedTarget ?: lastTarget ?: return
+        reconfigureOrRestart(target)
+    }
+
+    /** App vào nền hoặc bị cuộc gọi che: tạm hoãn vòng tự kết nối lại để tránh đốt hết lượt thử khi mạng bị hệ thống hạn chế. */
+    fun onBackground() {
+        inBackground = true
+        if (screen == Screen.STREAM && !lastIsPairing && reconnectRunnable != null) {
+            cancelPendingReconnect()
+            reconnectAttempt = 0
+            resumeOnForeground = true
+        }
+    }
+
+    /** App quay lại foreground: nếu phiên bị gián đoạn lúc ở nền thì tự kết nối lại ngay. */
+    fun onForeground() {
+        inBackground = false
+        if (!resumeOnForeground || screen != Screen.STREAM) return
+        resumeOnForeground = false
+        val primary = session?.connectedTarget ?: lastTarget ?: return
+        reconnectAttempt = 0
+        start(reconnectCandidates(primary), ViewerAuth.Automatic, isPairing = false)
+    }
+
     fun attachSurface(newSurface: Surface) { surface = newSurface; startDecoderIfReady() }
 
     fun detachSurface() { surface = null; decoder.stopSync() }
@@ -350,6 +398,7 @@ class ViewerController(
 
     fun disconnect() {
         cancelPendingReconnect()
+        resumeOnForeground = false
         reconnectAttempt = 0
         clipboardAvailable = false
         audioAvailable = false

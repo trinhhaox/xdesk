@@ -9,7 +9,7 @@ data class TouchSample(val id: Int, val x: Float, val y: Float, val phase: Touch
 data class GestureConfig(
     val surfaceWidth: Float,
     val surfaceHeight: Float,
-    val longPressMs: Long = 500,
+    val longPressMs: Long = 350,
     val doubleTapMs: Long = 300,
     val twoFingerTapMs: Long = 300,
     /** Di chuyển dưới ngưỡng này (điểm host) vẫn tính là chạm. */
@@ -31,3 +31,6 @@ data class GestureConfig(
 
 /** Ngưỡng thực dùng (điểm host): lớn hơn trong hai ngưỡng. */
 internal val GestureConfig.effectiveSlop: Float get() = maxOf(slop, viewSlop * hostPointsPerViewPoint)
+
+/** Ngưỡng bắt đầu kéo sau khi đã nhấn giữ (Held): nhỏ hơn [effectiveSlop] để bám kéo thanh chia khung / mép cửa sổ mượt mà. */
+internal val GestureConfig.dragSlop: Float get() = maxOf(2f, effectiveSlop * 0.25f)

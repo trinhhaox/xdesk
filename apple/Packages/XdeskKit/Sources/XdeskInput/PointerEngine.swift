@@ -39,6 +39,12 @@ public struct PointerEngine: Sendable {
         return false
     }
 
+    /// Vị trí đang giữ/kéo (0…1) ở chế độ trực tiếp để UI hiện vòng tròn chỉ báo bám kéo.
+    public var directDragPoint: (x: Float, y: Float)? {
+        if case .direct(let gesture) = backend { return gesture.dragPoint }
+        return nil
+    }
+
     /// Người dùng vừa chạm 2 lần để gõ: UI mở bàn phím. Đọc xong thì xoá.
     public mutating func takeKeyboardRequest() -> Bool {
         guard case .direct(var gesture) = backend else { return false }

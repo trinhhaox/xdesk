@@ -1,7 +1,7 @@
 package vn.xox.xdesk.wire
 
 /** Quyết định khi nào gửi NACK / bỏ frame. Không giữ đồng hồ; người gọi truyền `nowMs`. */
-class NackTracker(val config: Config = Config()) {
+class NackTracker(@Volatile var config: Config = Config()) {
     class Config(
         /** Chờ trước khi NACK lần đầu (≈ RTT/2). */
         val nackDelayMs: Long = 20,
@@ -50,5 +50,17 @@ class NackTracker(val config: Config = Config()) {
         gapSince.keys.removeAll { it < watermark }
         lastSent.keys.removeAll { it.frameNo < watermark }
         return Poll(nacks, abandoned)
+    }
+
+    companion object {
+        /** Cấu hình NACK thích ứng theo RTT đo được: LAN phản ứng nhanh (~8 ms), mạng xa giãn nhịp tránh gửi trùng. */
+        fun recommendedConfig(rttMs: Long): Config {
+            val clampedRtt = maxOf(0L, rttMs)
+            return Config(
+                nackDelayMs = (clampedRtt / 2L).coerceIn(8L, 25L),
+                retryIntervalMs = (clampedRtt + 10L).coerceIn(16L, 60L),
+                giveUpMs = (clampedRtt * 4L + 100L).coerceIn(150L, 500L),
+            )
+        }
     }
 }

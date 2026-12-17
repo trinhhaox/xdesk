@@ -51,13 +51,15 @@ sealed interface ControlMessage {
             const val REASON_REVOKED = "revoked"
         }
     }
-    /** `mode` vắng = extend; `mirrorFit` vắng = fitDevice; `displayId` vắng = màn hình mặc định. */
+    /** `mode` vắng = extend; `mirrorFit` vắng = fitDevice; `displayId` vắng = màn hình mặc định; `showCursor` vắng = true. */
     data class DisplayConfig(
         val w: Long, val h: Long, val scale: Double, val fps: Long, val codec: VideoCodec, val mode: ScreenMode? = null,
         val mirrorFit: MirrorFit? = null, val videoPaused: Boolean? = null, val displayId: Long? = null,
+        val showCursor: Boolean? = null,
     ) : ControlMessage {
         val screenMode: ScreenMode get() = mode ?: ScreenMode.EXTEND
         val fit: MirrorFit get() = mirrorFit ?: MirrorFit.FIT_DEVICE
+        val showsCursor: Boolean get() = showCursor ?: true
     }
     data class DisplayReconfigure(val config: DisplayConfig) : ControlMessage
     data class DisplayReady(val udpPort: Int, val streamId: Int) : ControlMessage

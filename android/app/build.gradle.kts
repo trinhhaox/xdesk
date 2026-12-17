@@ -11,8 +11,8 @@ android {
         applicationId = "vn.xox.xdesk"
         minSdk = 31
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.2.3-beta"
+        versionCode = 13
+        versionName = "0.2.4-beta"
     }
     buildFeatures { compose = true }
     // Khoá ký đọc từ biến môi trường do tools/release-android.sh đặt; không bao giờ nằm trong repo.

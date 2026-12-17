@@ -36,4 +36,17 @@ import XdeskWire
         let metrics = ScreenMetrics(size: .init(width: 430, height: 932), scale: 3, maxFps: 120)
         #expect(metrics.maxFps == 120)
     }
+
+    @Test @MainActor func backgroundOrCallFailureDefersReconnectInsteadOfEndingSession() {
+        // App chạy nền (suspended == true): không đá về danh sách host
+        #expect(StreamViewModel.failureAction(isPairing: false, suspended: true, isSceneActive: false, isTransient: true, hasTarget: true) == .deferUntilActive)
+        // Cuộc gọi đến (.inactive, chưa vào background): giữ phiên chờ quay về .active
+        #expect(StreamViewModel.failureAction(isPairing: false, suspended: false, isSceneActive: false, isTransient: true, hasTarget: true) == .deferUntilActive)
+        // Đang active bình thường bị rớt mạng tạm thời → tự kết nối lại
+        #expect(StreamViewModel.failureAction(isPairing: false, suspended: false, isSceneActive: true, isTransient: true, hasTarget: true) == .autoReconnect)
+        // Đang active lỗi không thể phục hồi (vd. bị thu hồi) → kết thúc phiên
+        #expect(StreamViewModel.failureAction(isPairing: false, suspended: false, isSceneActive: true, isTransient: false, hasTarget: true) == .finish)
+        // Đang ghép đôi → luôn kết thúc khi lỗi
+        #expect(StreamViewModel.failureAction(isPairing: true, suspended: true, isSceneActive: false, isTransient: true, hasTarget: true) == .finish)
+    }
 }

@@ -21,6 +21,7 @@ final class HostPipeline: @unchecked Sendable {
     private var latest: CapturedFrame?
     private var streaming = false
     private var videoPaused: Bool
+    private var showsCursor: Bool
     private var stopped = false
     private var lastPtsMs: UInt32 = 0
     private lazy var idleRepeater = IdleFrameRepeater { [weak self] in self?.repeatLatest() }
@@ -30,17 +31,19 @@ final class HostPipeline: @unchecked Sendable {
         displayID: CGDirectDisplayID, settings: EncoderSettings,
         origin: Double = ProcessInfo.processInfo.systemUptime,
         initiallyPaused: Bool = false,
+        showsCursor: Bool = true,
         audioSink: (@Sendable ([Int16], Double, Double) -> Void)? = nil,
         onStop: @escaping @Sendable (Error?) -> Void
     ) throws {
         self.origin = origin
         self.videoPaused = initiallyPaused
+        self.showsCursor = showsCursor
         self.audioSink = audioSink
         self.displayID = displayID
         self.settings = settings
         self.onStop = onStop
-        // Giới hạn hàng đợi khung đã mã hoá để tránh tích tụ độ trễ & RAM khi mạng chậm.
-        encoder = try VideoEncoder(settings: settings, maxBufferedFrames: 4)
+        // Giới hạn hàng đợi 2 khung để giữ độ trễ sát đáy khi mạng nghẽn tạm thời.
+        encoder = try VideoEncoder(settings: settings, maxBufferedFrames: 2)
     }
 
     func start() async throws {
@@ -52,8 +55,10 @@ final class HostPipeline: @unchecked Sendable {
     private func startCaptureOnly() async throws {
         var audioHandler: (@Sendable (CMSampleBuffer) -> Void)?
         if audioSink != nil { audioHandler = { [weak self] sample in self?.handleAudio(sample) } }
+        let currentShowsCursor = lock.withLock { showsCursor }
         let service = CaptureService(
             displayID: displayID, width: settings.width, height: settings.height, fps: settings.fps,
+            showsCursor: currentShowsCursor,
             onFrame: { [weak self] frame in self?.handle(frame) }, onStop: onStop,
             onAudio: audioHandler
         )
@@ -100,6 +105,16 @@ final class HostPipeline: @unchecked Sendable {
         }
         let canKeyframe = lock.withLock { !stopped && streaming && !videoPaused }
         if canKeyframe { requestKeyframe() }
+    }
+
+    /// Ẩn/hiện con trỏ Mac trong luồng video ngay lập tức mà không khởi động lại capture/encoder.
+    func setShowsCursor(_ visible: Bool) async {
+        let activeCapture: CaptureService? = lock.withLock {
+            guard !stopped else { return nil }
+            showsCursor = visible
+            return capture
+        }
+        await activeCapture?.updateShowsCursor(visible)
     }
 
     /// Viewer đã sẵn sàng nhận: bắt đầu mã hoá và phát keyframe ngay từ khung mới nhất.

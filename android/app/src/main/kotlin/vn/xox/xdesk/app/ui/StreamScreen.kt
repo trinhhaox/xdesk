@@ -146,6 +146,9 @@ fun StreamScreen(controller: ViewerController, window: Window) {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
+        LaunchedEffect(pointerStore.settings.mode) {
+            controller.setDirectPointerMode(pointerStore.settings.mode == vn.xox.xdesk.app.input.PointerMode.DIRECT)
+        }
         AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
             StreamViewport(ctx).also { view ->
                 view.surfaceView.onSurface = { holder: SurfaceHolder?, _, _ -> if (holder == null) controller.detachSurface() else controller.attachSurface(holder.surface) }

@@ -111,6 +111,7 @@ public final class ViewerSession {
     @ObservationIgnored var clock = ClockSync()
     @ObservationIgnored let statsLock = OSAllocatedUnfairLock(initialState: ViewerStats())
     @ObservationIgnored var lastKeyframeRequestMs = 0
+    @ObservationIgnored var isDisconnecting = false
     @ObservationIgnored var streamId: UInt16 = 0
     @ObservationIgnored var inputSequencer = InputSequencer()
     @ObservationIgnored var inputOutbox: AsyncStream<MediaPacket>.Continuation?
@@ -185,6 +186,8 @@ public final class ViewerSession {
     }
 
     public func disconnect() async {
+        isDisconnecting = true
+        defer { isDisconnecting = false }
         if let connection { _ = try? await connection.send(.bye(Bye(reason: "viewer closed"))) }
         await teardown()
         state = .idle
@@ -259,6 +262,9 @@ public final class ViewerSession {
         clock.add(sample)
         rttMs = clock.rttMs
         clockOffsetMs = clock.offsetMs
+        if let rtt = rttMs, let channel {
+            Task { await channel.updateRttMs(Int(rtt)) }
+        }
     }
 
     func updateRates(fps: Int, recvKbps: Int) {
@@ -268,7 +274,7 @@ public final class ViewerSession {
 
     /// Phiên hỏng giữa chừng (host đóng, thu hồi, mất UDP): báo `failed` rồi dừng mọi vòng lặp; UI gọi `disconnect()` để về `idle`.
     func fail(_ message: String, transient: Bool = false) async {
-        guard state == .streaming else { return }
+        guard state == .streaming, !isDisconnecting else { return }
         lastFailureTransient = transient
         setState(.failed(message))
         await teardown()
@@ -342,7 +348,7 @@ public final class ViewerSession {
                 ok = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                     reconfigureWaiter = (reqId, cont)
                     Task { @MainActor [weak self] in
-                        try? await Task.sleep(for: .seconds(5))
+                        try? await Task.sleep(for: .seconds(10))
                         self?.finishReconfigure(id: reqId, ok: false)
                     }
                 }
@@ -350,6 +356,7 @@ public final class ViewerSession {
             guard ok, state == .streaming else { return false }
             factoryLock.withLock { $0 = SampleBufferFactory(codec: config.codec) }
             renderer.flush()
+            await requestKeyframe(force: true)
             return true
         } catch {
             return false

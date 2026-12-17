@@ -35,8 +35,8 @@ import XdeskWire
     @Test func longPressThenReleaseIsRightClick() {
         var g = makeInterpreter()
         _ = g.handle(touch(1, 0.4, 0.6, .began, 0))
-        #expect(g.tick(nowMs: 499).isEmpty)
-        let held = g.tick(nowMs: 500)
+        #expect(g.tick(nowMs: 349).isEmpty)
+        let held = g.tick(nowMs: 350)
         #expect(kinds(held) == [.move]) // con trỏ tới ngón tay, chưa click
         #expect(held[0].x == 0.4 && held[0].y == 0.6)
         #expect(g.tick(nowMs: 900).isEmpty)

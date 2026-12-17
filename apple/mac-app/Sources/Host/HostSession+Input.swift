@@ -4,8 +4,14 @@ import XdeskWire
 
 extension HostSession {
     func startInput(displayID: CGDirectDisplayID) async {
+        let fitter = windowFit
         let service = HostInputService(
-            streamId: Self.streamId, mapper: CoordinateMapper(displayID: displayID), onSecureInput: onSecureInput
+            streamId: Self.streamId,
+            mapper: CoordinateMapper(displayID: displayID),
+            onSecureInput: onSecureInput,
+            onDragStateChanged: { active in
+                Task { @MainActor in fitter?.setManualDragActive(active) }
+            }
         )
         input = service
         await service.start()

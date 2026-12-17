@@ -19,7 +19,7 @@ public struct GestureConfig: Sendable, Equatable {
     /// Kích thước màn hình host theo điểm; đổi delta chuẩn hoá → pixel và đo ngưỡng di chuyển.
     public var surfaceWidth: Float
     public var surfaceHeight: Float
-    public var longPressMs: Int64 = 500
+    public var longPressMs: Int64 = 350
     public var doubleTapMs: Int64 = 300
     /// Hai ngón chạm rồi nhả trong khoảng này (không trượt) = click phải.
     public var twoFingerTapMs: Int64 = 300
@@ -32,6 +32,8 @@ public struct GestureConfig: Sendable, Equatable {
     public var hostPointsPerViewPoint: Float = 0
     /// Ngưỡng thực dùng (điểm host): lớn hơn trong hai ngưỡng.
     var effectiveSlop: Float { max(slop, viewSlop * hostPointsPerViewPoint) }
+    /// Ngưỡng bắt đầu kéo sau khi đã nhấn giữ (`.held`): nhỏ hơn `effectiveSlop` để bám dính và kéo thanh chia khung / mép cửa sổ chính xác.
+    var dragSlop: Float { max(2, effectiveSlop * 0.25) }
     /// Giữ một ngón đủ `longPressMs` rồi nhả (không kéo) = click phải (cài đặt "nhấn giữ để chuột phải");
     /// tắt thì nhả ra là click trái.
     public var longPressRightClick = true

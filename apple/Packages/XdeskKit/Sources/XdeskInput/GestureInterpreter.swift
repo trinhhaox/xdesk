@@ -94,7 +94,7 @@ public struct GestureInterpreter: Sendable {
         case .swiping(let swipeId) where swipeId == id:
             return scroll(to: point, timeMs: timeMs)
         case .held(let heldId) where heldId == id:
-            guard GestureMath.distance(point, startPoint, in: config) > config.effectiveSlop else { return [] }
+            guard GestureMath.distance(point, startPoint, in: config) > config.dragSlop else { return [] }
             mode = .dragging(id: id)
             return [.button(down: true, x: startPoint.x, y: startPoint.y), .move(x: point.x, y: point.y)]
         case .dragging(let dragId) where dragId == id:

@@ -45,6 +45,7 @@ public actor UdpMediaChannel {
     var reassembler = Reassembler()
     var frameGate = FrameOrderGate()
     var nackTracker = NackTracker()
+    var adaptiveHoldBoundMs = FrameOrderGate.holdBoundMs
     var pollTask: Task<Void, Never>?
     var maintenanceTask: Task<Void, Never>?
     var receiveTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -193,6 +194,12 @@ public actor UdpMediaChannel {
                 if let error { cont.resume(throwing: TransportError.connectionFailed("\(error)")) } else { cont.resume() }
             })
         }
+    }
+
+    /// Cập nhật RTT đo được để tự điều chỉnh ngưỡng chờ `FrameOrderGate` và nhịp `NackTracker` (LAN nhanh, WAN ổn định).
+    public func updateRttMs(_ rttMs: Int) {
+        adaptiveHoldBoundMs = FrameOrderGate.recommendedHoldBoundMs(rttMs: rttMs)
+        nackTracker.config = NackTracker.recommendedConfig(rttMs: rttMs)
     }
 
     public func close() {

@@ -52,7 +52,10 @@ struct StreamView: View {
                 Color.black
                 VideoSurface(
                     renderer: model.session.renderer, session: model.session, config: model.currentConfig,
-                    composer: composer, pointer: pointer.settings, zoom: zoom, windowAdjust: windowAdjust
+                    composer: composer, pointer: pointer.settings, zoom: zoom, windowAdjust: windowAdjust,
+                    onSizeChanged: { size in
+                        model.screenChanged(ScreenMetrics(size: size, scale: displayScale, maxFps: ScreenMetrics.currentMaxFps()))
+                    }
                 )
                 if windowAdjust.isActive {
                     WindowAdjustChrome(controller: windowAdjust)
@@ -85,6 +88,9 @@ struct StreamView: View {
         .ignoresSafeArea(.keyboard)
         .background(Color.black.ignoresSafeArea())
         .onAppear { windowAdjust.onNotice = { showTransientNotice($0) } }
+        .onChange(of: pointer.settings.mode, initial: true) { _, mode in
+            model.showCursor = (mode != .direct)
+        }
         .onChange(of: windowAdjustAvailable) { _, available in if !available { windowAdjust.exit() } }
         .sheet(isPresented: $showPointerSettings) { PointerSettingsSheet(store: pointer) }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
@@ -616,12 +622,16 @@ private struct VideoSurface: UIViewRepresentable {
     let pointer: PointerSettings
     let zoom: VideoZoomState
     let windowAdjust: WindowAdjustController
+    let onSizeChanged: (CGSize) -> Void
 
     func makeUIView(context: Context) -> VideoHostView {
-        VideoHostView(videoLayer: renderer.layer, touchView: TouchInputView(session: session, renderer: renderer), controller: composer, zoomState: zoom, windowAdjust: windowAdjust)
+        let view = VideoHostView(videoLayer: renderer.layer, touchView: TouchInputView(session: session, renderer: renderer), controller: composer, zoomState: zoom, windowAdjust: windowAdjust)
+        view.onBoundsSizeChanged = onSizeChanged
+        return view
     }
 
     func updateUIView(_ view: VideoHostView, context: Context) {
+        view.onBoundsSizeChanged = onSizeChanged
         view.touchView.pointer = pointer
         view.syncKeyboard(active: composer.isActive)
         view.zoomEnabled = config?.isNativeMirror ?? false

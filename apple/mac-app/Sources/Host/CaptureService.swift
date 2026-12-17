@@ -36,10 +36,13 @@ final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private let sampleQueue = DispatchQueue(label: "xdesk.capture.samples", qos: .userInteractive)
     private let lock = NSLock()
     private var stream: SCStream?
+    private var activeConfig: SCStreamConfiguration?
+    private var showsCursor: Bool
     private var stopping = false
 
     init(
         displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int,
+        showsCursor: Bool = true,
         onFrame: @escaping @Sendable (CapturedFrame) -> Void, onStop: @escaping @Sendable (Error?) -> Void,
         onAudio: (@Sendable (CMSampleBuffer) -> Void)? = nil
     ) {
@@ -48,6 +51,7 @@ final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         self.width = width
         self.height = height
         self.fps = fps
+        self.showsCursor = showsCursor
         self.onFrame = onFrame
         self.onStop = onStop
     }
@@ -63,9 +67,15 @@ final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         configuration.width = width
         configuration.height = height
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        configuration.colorSpaceName = CGColorSpace.sRGB
+        configuration.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        configuration.scalesToFit = true
+        if #available(macOS 14.0, *) {
+            configuration.captureResolution = .best
+        }
         configuration.queueDepth = 3
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        configuration.showsCursor = true
+        configuration.showsCursor = lock.withLock { showsCursor }
         if onAudio != nil {
             configuration.capturesAudio = true
             configuration.excludesCurrentProcessAudio = true
@@ -79,13 +89,28 @@ final class CaptureService: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         if onAudio != nil { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         try await stream.startCapture()
-        lock.withLock { self.stream = stream }
+        lock.withLock {
+            self.stream = stream
+            self.activeConfig = configuration
+        }
+    }
+
+    /// Bật/tắt vẽ con trỏ Mac trong luồng video ngay tại chỗ (không cần dừng SCStream hay tạo lại màn hình ảo).
+    func updateShowsCursor(_ visible: Bool) async {
+        let target: (SCStream, SCStreamConfiguration)? = lock.withLock {
+            showsCursor = visible
+            guard let stream, let activeConfig else { return nil }
+            activeConfig.showsCursor = visible
+            return (stream, activeConfig)
+        }
+        guard let (stream, config) = target else { return }
+        try? await stream.updateConfiguration(config)
     }
 
     func stop() async {
         let active: SCStream? = lock.withLock {
             stopping = true
-            defer { stream = nil }
+            defer { stream = nil; activeConfig = nil }
             return stream
         }
         do {

@@ -99,7 +99,7 @@ class GestureInterpreter(private var config: GestureConfig) : PointerGestures {
                 listOf(InputEvents.move(start.x, start.y)) + swipe(p, timeMs)
             } else emptyList()
             is Mode.Swiping -> if (m.id == id) swipe(p, timeMs) else emptyList()
-            is Mode.Held -> if (m.id == id && distance(p, start) > config.effectiveSlop) {
+            is Mode.Held -> if (m.id == id && distance(p, start) > config.dragSlop) {
                 mode = Mode.Dragging(id)
                 listOf(InputEvents.button(true, start.x, start.y), InputEvents.move(p.x, p.y))
             } else emptyList()

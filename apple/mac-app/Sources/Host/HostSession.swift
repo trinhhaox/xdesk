@@ -63,7 +63,7 @@ actor HostSession {
     var videoWaiters: [CheckedContinuation<Void, Never>] = []
     var ended = false
     private var activeUdpPort: UInt16 = 1
-    private var isMediaOverTcp = false
+    var isMediaOverTcp = false
     var videoPaused = false
     let pasteboard: (any PasteboardAccess)?
     let permissionLookup: @Sendable ([UInt8]) async -> DevicePermissions?
@@ -268,11 +268,27 @@ actor HostSession {
 
     func reconfigureDisplay(_ config: DisplayConfig, requestId: UInt32) async throws {
         guard channel != nil else { return }
+        // Fast-path: chỉ đổi ẩn/hiện con trỏ (Chạm trực tiếp ↔ Con trỏ) → cập nhật SCStream tại chỗ, không chớp màn hình.
+        if let current = videoConfig, let activePipeline = pipeline, !videoUnavailable,
+           Self.onlyCursorChanged(from: current, to: config) {
+            videoConfig = config
+            await activePipeline.setShowsCursor(config.showsCursor)
+            _ = try await connection.send(.displayReady(DisplayReady(udpPort: activeUdpPort, streamId: Self.streamId)), id: requestId)
+            return
+        }
         log.notice("reconfigure \(config.w)x\(config.h) mode=\(config.screenMode.rawValue, privacy: .public) fit=\(config.fit.rawValue, privacy: .public)")
         try await startVideoOrDefer(config)
         _ = try await connection.send(.displayReady(DisplayReady(udpPort: activeUdpPort, streamId: Self.streamId)), id: requestId)
         await reportCurrentStreaming(config)
         await sendDisplayListIfSupported()
+    }
+
+    private static func onlyCursorChanged(from old: DisplayConfig, to new: DisplayConfig) -> Bool {
+        var normalizedOld = old
+        var normalizedNew = new
+        normalizedOld.showCursor = nil
+        normalizedNew.showCursor = nil
+        return normalizedOld == normalizedNew && old.showsCursor != new.showsCursor
     }
 
     func reportStreaming(mode: DisplayMode, width: Int, height: Int, config: DisplayConfig) async {

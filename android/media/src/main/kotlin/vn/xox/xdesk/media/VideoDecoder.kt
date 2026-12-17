@@ -242,7 +242,7 @@ class VideoDecoder(
 
     companion object {
         private const val TAG = "XdeskDecoder"
-        const val MAX_PENDING = 8
+        const val MAX_PENDING = 4
         private const val START_TIMEOUT_S = 5L
         private const val STOP_TIMEOUT_MS = 500L
         @Volatile private var diagnosticsLogged = false

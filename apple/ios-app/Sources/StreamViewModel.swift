@@ -66,6 +66,12 @@ final class StreamViewModel {
             if oldValue != selectedDisplayId { displayOptionsChanged() }
         }
     }
+    /// Hiện con trỏ chuột Mac trong luồng video (ẩn khi ở chế độ Chạm trực tiếp).
+    var showCursor: Bool = PointerSettingsStore().settings.mode != .direct {
+        didSet {
+            if oldValue != showCursor { displayOptionsChanged() }
+        }
+    }
     let session: ViewerSession
     /// Bàn phím Mac ảo sống theo phiên (Caps Lock không mất khi đổi tab/chế độ).
     let macKeyboard = MacKeyboardModel()
@@ -107,6 +113,7 @@ final class StreamViewModel {
     var currentConfig: DisplayConfig?
     @ObservationIgnored private var isRestarting = false
     @ObservationIgnored private var suspended = false
+    @ObservationIgnored private var isSceneActive = true
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private lazy var orientation = OrientationObserver { [weak self] _ in self?.screenSettled() }
 
@@ -228,14 +235,45 @@ final class StreamViewModel {
         failIfNeeded()
     }
 
+    enum FailureAction: Equatable {
+        case deferUntilActive
+        case autoReconnect
+        case finish
+    }
+
+    static func failureAction(
+        isPairing: Bool,
+        suspended: Bool,
+        isSceneActive: Bool,
+        isTransient: Bool,
+        hasTarget: Bool
+    ) -> FailureAction {
+        if suspended || !isSceneActive {
+            return isPairing ? .finish : .deferUntilActive
+        }
+        if !isPairing, isTransient, hasTarget {
+            return .autoReconnect
+        }
+        return .finish
+    }
+
     /// Phiên hỏng (host đóng, mạng mất) → thử tự kết nối lại nếu lỗi mạng tạm thời, ngược lại về danh sách. An toàn khi gọi lặp.
     func failIfNeeded() {
         guard inStream, reconnectAttempt == 0, case .failed(let message) = session.state else { return }
-        if !suspended, !isPairing, session.lastFailureTransient, let target {
-            startAutoReconnect(initialTarget: target, fallbackMessage: message)
-            return
+        switch Self.failureAction(
+            isPairing: isPairing,
+            suspended: suspended,
+            isSceneActive: isSceneActive,
+            isTransient: session.lastFailureTransient,
+            hasTarget: target != nil
+        ) {
+        case .deferUntilActive:
+            suspended = true
+        case .autoReconnect:
+            if let target { startAutoReconnect(initialTarget: target, fallbackMessage: message) }
+        case .finish:
+            finishFailedSession(message: message)
         }
-        finishFailedSession(message: message)
     }
 
     private func finishFailedSession(message: String) {
@@ -267,12 +305,24 @@ final class StreamViewModel {
                 } catch {
                     return
                 }
-                guard inStream, !suspended, !Task.isCancelled else { return }
+                guard inStream, !Task.isCancelled else { return }
+                if suspended || !isSceneActive {
+                    suspended = true
+                    reconnectAttempt = 0
+                    reconnectTask = nil
+                    return
+                }
                 let candidates = reconnectCandidates(primary: initialTarget)
-                guard let config = plan(orientation.latest ?? ScreenMetrics.current()) else { break }
+                guard let config = plan(ScreenMetrics.current() ?? orientation.latest) else { break }
                 currentConfig = config
                 await session.connect(candidates: candidates, config: config)
                 guard inStream, !Task.isCancelled else { return }
+                if suspended || !isSceneActive {
+                    suspended = true
+                    reconnectAttempt = 0
+                    reconnectTask = nil
+                    return
+                }
                 if session.state == .streaming {
                     reconnectAttempt = 0
                     reconnectTask = nil
@@ -307,23 +357,77 @@ final class StreamViewModel {
 
     // MARK: Vòng đời scene
 
-    /// iOS treo socket khi vào nền → báo `bye` để host giữ màn hình ảo rồi dừng stream.
+    /// Theo dõi trạng thái `.active` ↔ `.inactive`/`.background` (vd. có cuộc gọi đến hoặc chuyển app).
+    func setSceneActive(_ active: Bool) {
+        isSceneActive = active
+        if !active, inStream, !isPairing, reconnectTask != nil {
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            reconnectAttempt = 0
+            suspended = true
+        }
+    }
+
+    /// iOS treo socket khi vào nền → xin thời gian nền ngắn để gửi `bye` sạch sang Mac và giữ trạng thái chờ nối lại khi quay về.
     func enterBackground() async {
-        guard inStream, session.state == .streaming || session.state == .connecting else { return }
+        guard inStream, !isPairing else { return }
         suspended = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        guard session.state == .streaming || session.state == .connecting else { return }
+        let bgTask = UIApplication.shared.beginBackgroundTask(withName: "XdeskBackgroundDisconnect")
+        defer {
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
+        }
         await session.disconnect()
     }
 
     func enterForeground() async {
         guard suspended, inStream, let target else { return }
         suspended = false
-        guard let config = plan(orientation.latest ?? ScreenMetrics.current()) else { return }
-        await start(target, config)
+        guard session.state != .streaming else {
+            ensureDisplayConfigSynced()
+            return
+        }
+        guard let config = plan(ScreenMetrics.current() ?? orientation.latest) else { return }
+        currentConfig = config
+        let candidates = reconnectCandidates(primary: target)
+        await session.connect(candidates: candidates, config: config)
+        guard inStream, !suspended, isSceneActive else { return }
+        if session.state == .streaming {
+            targetUpdateAfterReconnect(initialTarget: target)
+            return
+        }
+        // Wi-Fi / Tailscale vừa tỉnh từ nền hoặc cuộc gọi có thể chậm 0.5–1.5 s → thử tự kết nối lại nếu lỗi tạm thời.
+        if let hostId = session.refusedHostId { refusedHost = RefusedHost(target: target, hostId: hostId) }
+        if !isPairing, session.refusedHostId == nil, session.lastFailureTransient, case .failed(let message) = session.state {
+            startAutoReconnect(initialTarget: target, fallbackMessage: message)
+            return
+        }
+        failIfNeeded()
+    }
+
+    private func targetUpdateAfterReconnect(initialTarget: ViewerTarget) {
+        reconnectAttempt = 0
+        target = session.connectedTarget ?? initialTarget
+        Task {
+            await refreshTrust()
+            await recordManualConnection()
+        }
     }
 
     // MARK: Xoay màn hình
 
     func screenChanged(_ metrics: ScreenMetrics) { orientation.update(metrics) }
+
+    /// Đảm bảo cấu hình màn hình trên Mac luôn khớp kích thước/hướng hiện tại (vd. xoay máy trong lúc đang kết nối hoặc ở nền).
+    func ensureDisplayConfigSynced() {
+        guard inStream, !suspended, !isRestarting, session.state == .streaming else { return }
+        guard let metrics = orientation.latest ?? ScreenMetrics.current(),
+              let desired = plan(metrics), desired != currentConfig else { return }
+        Task { await syncDisplayConfig() }
+    }
 
     private func screenSettled() {
         guard inStream, !suspended, !isRestarting, session.state == .streaming else { return }
@@ -364,6 +468,7 @@ final class StreamViewModel {
         ) else { return nil }
         config.videoPaused = activeWorkMode.isControlMode ? true : nil
         config.displayId = (screenMode == .mirror ? selectedDisplayId : nil)
+        config.showCursor = showCursor ? nil : false
         return config
     }
 }

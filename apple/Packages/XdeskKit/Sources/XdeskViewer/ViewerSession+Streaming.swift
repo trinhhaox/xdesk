@@ -129,9 +129,9 @@ extension ViewerSession {
         }
     }
 
-    private func requestKeyframe() async {
+    func requestKeyframe(force: Bool = false) async {
         let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
-        guard now - lastKeyframeRequestMs >= Self.keyframeRequestMinGapMs, let connection else { return }
+        guard force || now - lastKeyframeRequestMs >= Self.keyframeRequestMinGapMs, let connection else { return }
         lastKeyframeRequestMs = now
         do { _ = try await connection.send(.keyframeRequest(KeyframeRequest(streamId: streamId))) } catch {
             log.error("keyframe.request failed: \(error.localizedDescription, privacy: .public)")
